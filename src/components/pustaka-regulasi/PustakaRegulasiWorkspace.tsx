@@ -50,6 +50,11 @@ import {
   discoverRegulationsByDomain,
 } from '../../services/pustakaRegulasiService';
 import { getShortBidangLabel } from '../../data/bidangHukumOptions';
+import { TechnicalErrorBox } from '../TechnicalErrorBox';
+import {
+  ensureApiKeyBeforeAnalysis,
+  extractTechnicalDetailFromError,
+} from '../../services/apiKeyService';
 
 interface PustakaRegulasiWorkspaceProps {
   onSendAsReference: (target: PustakaBridgeTarget, regulation: PustakaRegulationItem) => void;
@@ -105,9 +110,11 @@ export const PustakaRegulasiWorkspace: React.FC<PustakaRegulasiWorkspaceProps> =
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [openBridgeMenuId, setOpenBridgeMenuId] = useState<string | null>(null);
   const [detailItem, setDetailItem] = useState<PustakaRegulationItem | null>(null);
-  const [toast, setToast] = useState<{ type: 'success' | 'warning' | 'error'; message: string } | null>(
-    null
-  );
+  const [toast, setToast] = useState<{
+    type: 'success' | 'warning' | 'error';
+    message: string;
+    technicalError?: string | null;
+  } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const domainDropdownRef = useRef<HTMLDivElement>(null);
@@ -189,6 +196,16 @@ export const PustakaRegulasiWorkspace: React.FC<PustakaRegulasiWorkspaceProps> =
     const q = (overrideQuery !== undefined ? overrideQuery : searchQuery).trim();
     if (!q || isSearchingJdih || isDiscoveringDomain) return;
 
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      setToast({
+        type: 'error',
+        message: keyCheck.message,
+        technicalError: keyCheck.technicalDetail,
+      });
+      return;
+    }
+
     if (overrideQuery !== undefined) {
       setSearchQuery(overrideQuery);
     }
@@ -224,6 +241,7 @@ export const PustakaRegulasiWorkspace: React.FC<PustakaRegulasiWorkspaceProps> =
       setToast({
         type: 'error',
         message: err?.message || 'Gagal menarik regulasi dari portal resmi JDIH.',
+        technicalError: extractTechnicalDetailFromError(err),
       });
     } finally {
       setIsSearchingJdih(false);
@@ -240,6 +258,16 @@ export const PustakaRegulasiWorkspace: React.FC<PustakaRegulasiWorkspaceProps> =
       return;
     }
     if (isDiscoveringDomain || isSearchingJdih) return;
+
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      setToast({
+        type: 'error',
+        message: keyCheck.message,
+        technicalError: keyCheck.technicalDetail,
+      });
+      return;
+    }
 
     setIsDiscoveringDomain(true);
     try {
@@ -292,6 +320,7 @@ export const PustakaRegulasiWorkspace: React.FC<PustakaRegulasiWorkspaceProps> =
       setToast({
         type: 'error',
         message: err?.message || 'Gagal mengkurasi regulasi otomatis untuk bidang hukum terpilih.',
+        technicalError: extractTechnicalDetailFromError(err),
       });
     } finally {
       setIsDiscoveringDomain(false);
@@ -305,6 +334,17 @@ export const PustakaRegulasiWorkspace: React.FC<PustakaRegulasiWorkspaceProps> =
         type: 'error',
         message: `Format "${file.name}" tidak didukung. Gunakan file PDF, DOCX, atau TXT.`,
       });
+      return;
+    }
+
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      setToast({
+        type: 'error',
+        message: keyCheck.message,
+        technicalError: keyCheck.technicalDetail,
+      });
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
 
@@ -322,6 +362,7 @@ export const PustakaRegulasiWorkspace: React.FC<PustakaRegulasiWorkspaceProps> =
       setToast({
         type: 'error',
         message: err?.message || 'Gagal memproses dokumen regulasi internal.',
+        technicalError: extractTechnicalDetailFromError(err),
       });
     } finally {
       setIsUploadingInternal(false);
@@ -331,6 +372,15 @@ export const PustakaRegulasiWorkspace: React.FC<PustakaRegulasiWorkspaceProps> =
 
   const handleCheckStatus = async (item: PustakaRegulationItem) => {
     if (checkingId) return;
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      setToast({
+        type: 'error',
+        message: keyCheck.message,
+        technicalError: keyCheck.technicalDetail,
+      });
+      return;
+    }
     setCheckingId(item.id);
     try {
       const result = await checkRegulationUpdateStatus(item);
@@ -362,6 +412,7 @@ export const PustakaRegulasiWorkspace: React.FC<PustakaRegulasiWorkspaceProps> =
       setToast({
         type: 'error',
         message: err?.message || 'Gagal memeriksa pembaruan status peraturan.',
+        technicalError: extractTechnicalDetailFromError(err),
       });
     } finally {
       setCheckingId(null);
@@ -782,7 +833,7 @@ export const PustakaRegulasiWorkspace: React.FC<PustakaRegulasiWorkspaceProps> =
         {/* Inline Toast Banner */}
         {toast && (
           <div
-            className={`mt-3 px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+            className={`mt-3 px-3.5 py-2.5 rounded-xl border text-xs flex items-start justify-between gap-3 ${
               toast.type === 'success'
                 ? isLight
                   ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
@@ -796,11 +847,19 @@ export const PustakaRegulasiWorkspace: React.FC<PustakaRegulasiWorkspaceProps> =
                 : 'bg-rose-950/60 border-rose-500/40 text-rose-200'
             }`}
           >
-            <span>{toast.message}</span>
+            <div className="flex-1 min-w-0">
+              <span>{toast.message}</span>
+              {toast.type === 'error' && (
+                <TechnicalErrorBox
+                  technicalError={toast.technicalError}
+                  message={toast.message}
+                />
+              )}
+            </div>
             <button
               type="button"
               onClick={() => setToast(null)}
-              className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+              className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer shrink-0"
               aria-label="Tutup notifikasi"
             >
               <X className="w-3.5 h-3.5" />

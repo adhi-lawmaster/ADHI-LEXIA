@@ -6,6 +6,7 @@ import {
 } from '../types';
 import { DEFAULT_PUSTAKA_REGULASI } from '../data/defaultPustakaRegulasi';
 import { BIDANG_HUKUM_OPTIONS } from '../data/bidangHukumOptions';
+import { ApiRequestError, getGeminiRequestHeaders } from './apiKeyService';
 
 export const PUSTAKA_STORAGE_KEY = 'adhi_pustaka_regulasi_v2';
 const LEGACY_PUSTAKA_STORAGE_KEY = 'adhi_pustaka_regulasi_v1';
@@ -158,14 +159,21 @@ export async function searchAndFetchOfficialRegulation(
 ): Promise<SearchRegulationResult> {
   const resp = await fetch('/v1/pustaka-regulasi/search', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getGeminiRequestHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ query }),
   });
 
-  const data = await resp.json();
+  const data = await resp.json().catch(() => null);
   if (!resp.ok || !data?.success || !data?.regulation) {
-    throw new Error(
-      data?.message || 'Gagal menelusuri regulasi dari portal resmi JDIH.'
+    throw new ApiRequestError(
+      data?.message || 'Gagal menelusuri regulasi dari portal resmi JDIH.',
+      {
+        status: resp.status,
+        code: data?.code,
+        technicalError:
+          data?.technicalError ||
+          `[Detail Teknis: Error ${resp.status} - ${data?.message || resp.statusText || 'Request failed'}]`,
+      }
     );
   }
   return data as SearchRegulationResult;
@@ -189,7 +197,7 @@ export async function checkRegulationUpdateStatus(
 ): Promise<CheckRegulationStatusResult> {
   const resp = await fetch('/v1/pustaka-regulasi/check-status', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getGeminiRequestHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       id: item.id,
       jenisNomorTahun: item.jenisNomorTahun,
@@ -199,10 +207,17 @@ export async function checkRegulationUpdateStatus(
     }),
   });
 
-  const data = await resp.json();
+  const data = await resp.json().catch(() => null);
   if (!resp.ok || !data?.success) {
-    throw new Error(
-      data?.message || 'Gagal memeriksa status pembaruan peraturan.'
+    throw new ApiRequestError(
+      data?.message || 'Gagal memeriksa status pembaruan peraturan.',
+      {
+        status: resp.status,
+        code: data?.code,
+        technicalError:
+          data?.technicalError ||
+          `[Detail Teknis: Error ${resp.status} - ${data?.message || resp.statusText || 'Request failed'}]`,
+      }
     );
   }
   return data as CheckRegulationStatusResult;
@@ -220,7 +235,7 @@ export async function extractInternalRegulationFile(
 
   const resp = await fetch('/v1/pustaka-regulasi/extract-internal', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getGeminiRequestHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       fileName: file.name,
       fileType: file.type || 'application/octet-stream',
@@ -228,10 +243,17 @@ export async function extractInternalRegulationFile(
     }),
   });
 
-  const data = await resp.json();
+  const data = await resp.json().catch(() => null);
   if (!resp.ok || !data?.success || !data?.regulation) {
-    throw new Error(
-      data?.message || `Gagal mengekstrak regulasi internal dari "${file.name}".`
+    throw new ApiRequestError(
+      data?.message || `Gagal mengekstrak regulasi internal dari "${file.name}".`,
+      {
+        status: resp.status,
+        code: data?.code,
+        technicalError:
+          data?.technicalError ||
+          `[Detail Teknis: Error ${resp.status} - ${data?.message || resp.statusText || 'Request failed'}]`,
+      }
     );
   }
   return data.regulation as PustakaRegulationItem;
@@ -265,14 +287,21 @@ export async function discoverRegulationsByDomain(
 ): Promise<DiscoverDomainResult> {
   const resp = await fetch('/v1/pustaka-regulasi/discover-domain', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getGeminiRequestHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ bidangHukum, existingList }),
   });
 
-  const data = await resp.json();
+  const data = await resp.json().catch(() => null);
   if (!resp.ok || !data?.success || !Array.isArray(data?.regulations)) {
-    throw new Error(
-      data?.message || `Gagal menelusuri regulasi di bidang "${bidangHukum}".`
+    throw new ApiRequestError(
+      data?.message || `Gagal menelusuri regulasi di bidang "${bidangHukum}".`,
+      {
+        status: resp.status,
+        code: data?.code,
+        technicalError:
+          data?.technicalError ||
+          `[Detail Teknis: Error ${resp.status} - ${data?.message || resp.statusText || 'Request failed'}]`,
+      }
     );
   }
   return data as DiscoverDomainResult;

@@ -52,6 +52,11 @@ import {
   hasIncompleteDocumentPlaceholders,
   runDevilAdvocateAudit,
 } from '../../services/devilAdvocateService';
+import {
+  ensureApiKeyBeforeAnalysis,
+  extractTechnicalDetailFromError,
+} from '../../services/apiKeyService';
+import { TechnicalErrorBox } from '../TechnicalErrorBox';
 
 type EditorViewMode = 'preview' | 'edit' | 'split';
 
@@ -122,7 +127,11 @@ export const LegalOpinionDocumentEditor: React.FC<LegalOpinionDocumentEditorProp
   const [isExporting, setIsExporting] = useState<'docx' | 'pdf' | 'txt' | 'json' | null>(null);
   const [isBriefModalOpen, setIsBriefModalOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [toast, setToast] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    technicalError?: string | null;
+  } | null>(null);
   const [isDevilAdvocateRunning, setIsDevilAdvocateRunning] = useState(false);
   const [isApplyingCorrections, setIsApplyingCorrections] = useState(false);
   const [devilAdvocateResult, setDevilAdvocateResult] = useState<{
@@ -321,6 +330,15 @@ export const LegalOpinionDocumentEditor: React.FC<LegalOpinionDocumentEditorProp
 
   const handleRunDevilAdvocate = async () => {
     if (isDocumentIncomplete || isDevilAdvocateRunning) return;
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      setToast({
+        type: 'error',
+        message: keyCheck.message,
+        technicalError: keyCheck.technicalDetail,
+      });
+      return;
+    }
     setIsDevilAdvocateRunning(true);
     setDevilAdvocateResult(null);
     setTimeout(() => {
@@ -345,6 +363,7 @@ export const LegalOpinionDocumentEditor: React.FC<LegalOpinionDocumentEditorProp
       setToast({
         type: 'error',
         message: err?.message || 'Gagal menjalankan uji kelemahan analisis.',
+        technicalError: extractTechnicalDetailFromError(err),
       });
     } finally {
       setIsDevilAdvocateRunning(false);
@@ -369,6 +388,15 @@ export const LegalOpinionDocumentEditor: React.FC<LegalOpinionDocumentEditorProp
     if (!devilAdvocateResult?.markdown?.trim() || isApplyingCorrections || isDocumentIncomplete) {
       return;
     }
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      setToast({
+        type: 'error',
+        message: keyCheck.message,
+        technicalError: keyCheck.technicalDetail,
+      });
+      return;
+    }
     setIsApplyingCorrections(true);
     try {
       const res = await applyDevilAdvocateCorrections({
@@ -391,6 +419,7 @@ export const LegalOpinionDocumentEditor: React.FC<LegalOpinionDocumentEditorProp
       setToast({
         type: 'error',
         message: err?.message || 'Gagal menerapkan koreksi ke naskah utama.',
+        technicalError: extractTechnicalDetailFromError(err),
       });
     } finally {
       setIsApplyingCorrections(false);
@@ -850,7 +879,7 @@ export const LegalOpinionDocumentEditor: React.FC<LegalOpinionDocumentEditorProp
       {/* Toast Feedback */}
       {toast && (
         <div
-          className={`px-4 py-2 border-b text-xs flex items-center justify-between gap-2 shrink-0 ${
+          className={`px-4 py-2 border-b text-xs flex items-start justify-between gap-2 shrink-0 ${
             toast.type === 'success'
               ? isLight
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
@@ -860,18 +889,26 @@ export const LegalOpinionDocumentEditor: React.FC<LegalOpinionDocumentEditorProp
               : 'bg-rose-950/60 border-rose-500/40 text-rose-200'
           }`}
         >
-          <div className="flex items-center gap-2">
-            {toast.type === 'success' ? (
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-            ) : (
-              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2">
+              {toast.type === 'success' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{toast.message}</span>
+            </div>
+            {toast.type === 'error' && (
+              <TechnicalErrorBox
+                technicalError={toast.technicalError}
+                message={toast.message}
+              />
             )}
-            <span>{toast.message}</span>
           </div>
           <button
             type="button"
             onClick={() => setToast(null)}
-            className="text-[11px] font-bold underline cursor-pointer"
+            className="text-[11px] font-bold underline cursor-pointer shrink-0"
           >
             Tutup
           </button>

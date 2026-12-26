@@ -20,6 +20,7 @@ import {
   Info,
 } from 'lucide-react';
 import { TwoTierChatInput } from '../TwoTierChatInput';
+import { TechnicalErrorBox } from '../TechnicalErrorBox';
 import { useAppTheme } from '../../context/ThemeContext';
 import {
   LegalOpinionAttachment,
@@ -49,6 +50,7 @@ interface LegalOpinionChatPanelProps {
   onSelectMethod: (method: LegalOpinionMethod) => void;
   onViewDocument?: () => void;
   errorMsg?: string | null;
+  errorTechDetail?: string | null;
   onDismissError?: () => void;
 }
 
@@ -167,6 +169,7 @@ export const LegalOpinionChatPanel: React.FC<LegalOpinionChatPanelProps> = ({
   onSelectMethod,
   onViewDocument,
   errorMsg,
+  errorTechDetail,
   onDismissError,
 }) => {
   const { theme, isLight } = useAppTheme();
@@ -758,7 +761,7 @@ export const LegalOpinionChatPanel: React.FC<LegalOpinionChatPanelProps> = ({
                     {(msg.groundingMode === 'quota-fallback' || msg.groundingMode === 'closed-mode') &&
                       msg.groundingNotice && (
                         <div
-                          className={`mt-2.5 px-2.5 py-1.5 rounded-lg border text-[10px] flex items-start gap-1.5 ${
+                          className={`mt-2.5 px-2.5 py-1.5 rounded-lg border text-[10px] flex flex-col gap-1 ${
                             msg.groundingMode === 'closed-mode'
                               ? isLight
                                 ? 'bg-slate-100 border-slate-300 text-slate-800'
@@ -768,12 +771,17 @@ export const LegalOpinionChatPanel: React.FC<LegalOpinionChatPanelProps> = ({
                               : 'bg-amber-950/40 border-amber-500/35 text-amber-200'
                           }`}
                         >
-                          {msg.groundingMode === 'closed-mode' ? (
-                            <Lock className="w-3 h-3 mt-0.5 shrink-0 text-amber-500" />
-                          ) : (
-                            <AlertTriangle className="w-3 h-3 mt-0.5 shrink-0" />
+                          <div className="flex items-start gap-1.5">
+                            {msg.groundingMode === 'closed-mode' ? (
+                              <Lock className="w-3 h-3 mt-0.5 shrink-0 text-amber-500" />
+                            ) : (
+                              <AlertTriangle className="w-3 h-3 mt-0.5 shrink-0" />
+                            )}
+                            <span className="leading-snug">{msg.groundingNotice}</span>
+                          </div>
+                          {msg.groundingMode === 'quota-fallback' && (
+                            <TechnicalErrorBox message={msg.groundingNotice} className="mt-1" />
                           )}
-                          <span className="leading-snug">{msg.groundingNotice}</span>
                         </div>
                       )}
 
@@ -805,15 +813,18 @@ export const LegalOpinionChatPanel: React.FC<LegalOpinionChatPanelProps> = ({
       {/* Inline Error Banner */}
       {errorMsg && (
         <div
-          className={`mx-3 mb-2 px-3 py-2 rounded-xl border text-[11px] flex items-center justify-between gap-2 ${
+          className={`mx-3 mb-2 px-3 py-2 rounded-xl border text-[11px] flex items-start justify-between gap-2 ${
             isLight
               ? 'bg-red-50 border-red-200 text-red-900'
               : 'bg-rose-950/70 border-rose-500/40 text-rose-200'
           }`}
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{errorMsg}</span>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span className="leading-snug">{errorMsg}</span>
+            </div>
+            <TechnicalErrorBox technicalError={errorTechDetail} message={errorMsg} />
           </div>
           {onDismissError && (
             <button

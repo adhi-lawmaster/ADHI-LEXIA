@@ -3,6 +3,7 @@ import {
   LegalConsultationChatMessage,
   LegalConsultationStreamRequest,
 } from '../types';
+import { ApiRequestError, getGeminiRequestHeaders } from './apiKeyService';
 
 export interface ConsultationStarterPrompt {
   title: string;
@@ -180,8 +181,12 @@ export interface LegalConsultationStreamCallbacks {
     groundedSources: GroundedSourceItem[];
     groundingMode: 'google-search' | 'quota-fallback' | 'closed-mode';
     groundingNotice?: string;
+    technicalError?: string;
   }) => void;
-  onError?: (message: string) => void;
+  onError?: (
+    message: string,
+    meta?: { code?: string; technicalError?: string }
+  ) => void;
 }
 
 export async function streamLegalConsultation(
@@ -191,20 +196,28 @@ export async function streamLegalConsultation(
 ): Promise<void> {
   const response = await fetch('/v1/legal-consultation-stream', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getGeminiRequestHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
     signal,
   });
 
   if (!response.ok || !response.body) {
     let errText = `Server mengembalikan status ${response.status}.`;
+    let errCode: string | undefined;
+    let technicalError = `[Detail Teknis: Error ${response.status} - ${response.statusText || 'Request failed'}]`;
     try {
       const json = await response.json();
       if (json?.message) errText = json.message;
+      if (json?.code) errCode = json.code;
+      if (json?.technicalError) technicalError = json.technicalError;
     } catch {
       // Abaikan bila bukan JSON
     }
-    throw new Error(errText);
+    throw new ApiRequestError(errText, {
+      status: response.status,
+      code: errCode,
+      technicalError,
+    });
   }
 
   const reader = response.body.getReader();
@@ -217,6 +230,7 @@ export async function streamLegalConsultation(
   let groundingMode: 'google-search' | 'quota-fallback' | 'closed-mode' =
     payload.useWebGrounding === false ? 'closed-mode' : 'google-search';
   let groundingNotice: string | undefined;
+  let technicalError: string | undefined;
 
   while (true) {
     const { done, value } = await reader.read();
@@ -268,9 +282,19 @@ export async function streamLegalConsultation(
           rawStream += evt.text;
           callbacks.onChunk?.(parseConsultationReplyAndFollowUps(rawStream, false));
         } else if (evt.type === 'error') {
-          callbacks.onError?.(evt.message || 'Terjadi kesalahan saat memproses konsultasi.');
+          if (typeof evt.technicalError === 'string') {
+            technicalError = evt.technicalError;
+          }
+          callbacks.onError?.(
+            evt.message || 'Terjadi kesalahan saat memproses konsultasi.',
+            {
+              code: evt.code,
+              technicalError: evt.technicalError,
+            }
+          );
         } else if (evt.type === 'done') {
           if (evt.model) usedModel = evt.model;
+          if (typeof evt.technicalError === 'string') technicalError = evt.technicalError;
         }
       } catch {
         // Abaikan fragment JSON parsial
@@ -291,5 +315,6 @@ export async function streamLegalConsultation(
     groundedSources: Array.from(groundedSourcesMap.values()),
     groundingMode,
     groundingNotice,
+    technicalError,
   });
 }

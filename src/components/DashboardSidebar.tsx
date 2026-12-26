@@ -14,6 +14,7 @@ import { useAppTheme, AppTheme } from '../context/ThemeContext';
 import { AppNavSection } from '../types';
 import { NAVIGATION_MODULES, NavigationModuleItem } from '../data/navigationModules';
 import { AdhiLexiaLogo } from './AdhiLexiaLogo';
+import { API_KEY_CHANGED_EVENT, getApiKeyStatus } from '../services/apiKeyService';
 
 interface DashboardSidebarProps {
   activeSection: AppNavSection;
@@ -39,6 +40,16 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
   onCloseMobile,
 }) => {
   const { theme, setTheme, presets, activePreset, isLight } = useAppTheme();
+  const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    const refreshKeyStatus = () => {
+      getApiKeyStatus().then((status) => setHasApiKey(status.hasKey));
+    };
+    refreshKeyStatus();
+    window.addEventListener(API_KEY_CHANGED_EVENT, refreshKeyStatus);
+    return () => window.removeEventListener(API_KEY_CHANGED_EVENT, refreshKeyStatus);
+  }, []);
 
   const itemRefs = useRef<Partial<Record<AppNavSection, HTMLButtonElement | null>>>({});
   const tooltipPopoverRef = useRef<HTMLDivElement>(null);
@@ -539,19 +550,40 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
             onOpenCodeManual();
             if (mobileMode) onCloseMobile();
           }}
-          title="Manual Integrasi API Express & Gemini SDK"
+          title="Manual Integrasi API & Pengaturan API Key Gemini"
           className={`w-full flex items-center ${
-            collapsed ? 'justify-center px-2' : 'justify-start px-3'
+            collapsed ? 'justify-center px-2' : 'justify-between px-3'
           } gap-2 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-            isLight
+            hasApiKey === false
+              ? isLight
+                ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300'
+                : 'bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 border-rose-500/50'
+              : isLight
               ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
               : theme === 'amber-crimson'
               ? 'bg-rose-950/40 hover:bg-rose-900/60 text-rose-200 border-rose-700/40'
               : 'bg-indigo-950/60 hover:bg-indigo-900/70 text-indigo-200 border-indigo-700/40'
           }`}
         >
-          <Code2 className="w-3.5 h-3.5 shrink-0" />
-          {!collapsed && <span className="truncate">Manual Integrasi API</span>}
+          <span className="flex items-center gap-2 min-w-0">
+            <Code2 className="w-3.5 h-3.5 shrink-0" />
+            {!collapsed && <span className="truncate">Manual Integrasi API</span>}
+          </span>
+          {!collapsed && hasApiKey !== null && (
+            <span
+              className={`text-[9px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${
+                hasApiKey
+                  ? isLight
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                    : 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40'
+                  : isLight
+                  ? 'bg-rose-100 text-rose-800 border-rose-300'
+                  : 'bg-rose-950 text-rose-300 border-rose-500/40'
+              }`}
+            >
+              {hasApiKey ? 'Key OK' : 'Isi Key'}
+            </span>
+          )}
         </button>
       </div>
     </div>

@@ -7,20 +7,30 @@
  */
 
 import { LegalDraftRequest, LegalDraftResponse, ParsedLegalBundle, ThemeMetadata } from '../types';
+import { ApiRequestError, getGeminiRequestHeaders } from './apiKeyService';
 
 export async function requestLegalDraft(payload: LegalDraftRequest): Promise<LegalDraftResponse> {
   const response = await fetch('/v1/generate-legal-draft', {
     method: 'POST',
-    headers: {
+    headers: getGeminiRequestHeaders({
       'Content-Type': 'application/json',
-    },
+    }),
     body: JSON.stringify(payload),
   });
 
-  const data = await response.json();
+  const data = await response.json().catch(() => null);
 
-  if (!response.ok) {
-    throw new Error(data.message || `Server error: HTTP ${response.status}`);
+  if (!response.ok || !data) {
+    throw new ApiRequestError(
+      data?.message || `Server error: HTTP ${response.status}`,
+      {
+        status: response.status,
+        code: data?.code,
+        technicalError:
+          data?.technicalError ||
+          `[Detail Teknis: Error ${response.status} - ${data?.message || response.statusText || 'Request failed'}]`,
+      }
+    );
   }
 
   return data as LegalDraftResponse;
@@ -31,7 +41,11 @@ export async function requestLegalDraft(payload: LegalDraftRequest): Promise<Leg
  * (Naskah Akademik, Draft Konsep Regulasi, Penjelasan Akademis)
  * serta mengekstrak blok metadata tema frontmatter jika ada.
  */
-export function parseLegalBundle(markdown: string, modelUsed?: string): ParsedLegalBundle {
+export function parseLegalBundle(
+  markdown: string,
+  modelUsed?: string,
+  options?: { isFallback?: boolean; technicalError?: string }
+): ParsedLegalBundle {
   if (!markdown) {
     return {
       raw: '',
@@ -40,6 +54,8 @@ export function parseLegalBundle(markdown: string, modelUsed?: string): ParsedLe
       draftRegulasi: '',
       penjelasanAkademis: '',
       modelUsed,
+      isFallback: options?.isFallback,
+      technicalError: options?.technicalError,
     };
   }
 
@@ -110,5 +126,7 @@ export function parseLegalBundle(markdown: string, modelUsed?: string): ParsedLe
     penjelasanAkademis: penjelasanAkademis || markdown,
     modelUsed,
     themeMetadata,
+    isFallback: options?.isFallback,
+    technicalError: options?.technicalError,
   };
 }

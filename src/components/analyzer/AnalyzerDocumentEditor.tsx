@@ -52,6 +52,11 @@ import {
   hasIncompleteDocumentPlaceholders,
   runDevilAdvocateAudit,
 } from '../../services/devilAdvocateService';
+import {
+  ensureApiKeyBeforeAnalysis,
+  extractTechnicalDetailFromError,
+} from '../../services/apiKeyService';
+import { TechnicalErrorBox } from '../TechnicalErrorBox';
 
 type EditorViewMode = 'preview' | 'edit' | 'split';
 
@@ -122,7 +127,11 @@ export const AnalyzerDocumentEditor: React.FC<AnalyzerDocumentEditorProps> = ({
   const [isBriefModalOpen, setIsBriefModalOpen] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<'docx' | 'pdf' | 'txt' | 'json' | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
-  const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [toast, setToast] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    technicalError?: string | null;
+  } | null>(null);
   const [isDevilAdvocateRunning, setIsDevilAdvocateRunning] = useState<boolean>(false);
   const [isApplyingCorrections, setIsApplyingCorrections] = useState<boolean>(false);
   const [devilAdvocateResult, setDevilAdvocateResult] = useState<{
@@ -191,8 +200,12 @@ export const AnalyzerDocumentEditor: React.FC<AnalyzerDocumentEditorProps> = ({
     return () => clearTimeout(timer);
   }, [jumpRequest, viewMode]);
 
-  const showToast = (type: 'success' | 'error', message: string) => {
-    setToast({ type, message });
+  const showToast = (
+    type: 'success' | 'error',
+    message: string,
+    technicalError?: string | null
+  ) => {
+    setToast({ type, message, technicalError });
   };
 
   const buildSafeFilename = (ext: 'docx' | 'pdf' | 'txt' | 'json') => {
@@ -325,6 +338,11 @@ export const AnalyzerDocumentEditor: React.FC<AnalyzerDocumentEditorProps> = ({
 
   const handleRunDevilAdvocate = async () => {
     if (isDocumentIncomplete || isDevilAdvocateRunning) return;
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      showToast('error', keyCheck.message, keyCheck.technicalDetail);
+      return;
+    }
     setIsDevilAdvocateRunning(true);
     setDevilAdvocateResult(null);
     setTimeout(() => {
@@ -346,7 +364,11 @@ export const AnalyzerDocumentEditor: React.FC<AnalyzerDocumentEditorProps> = ({
         devilAdvocatePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 90);
     } catch (err: any) {
-      showToast('error', err?.message || 'Gagal menjalankan uji kelemahan analisis.');
+      showToast(
+        'error',
+        err?.message || 'Gagal menjalankan uji kelemahan analisis.',
+        extractTechnicalDetailFromError(err)
+      );
     } finally {
       setIsDevilAdvocateRunning(false);
     }
@@ -367,6 +389,11 @@ export const AnalyzerDocumentEditor: React.FC<AnalyzerDocumentEditorProps> = ({
     if (!devilAdvocateResult?.markdown?.trim() || isApplyingCorrections || isDocumentIncomplete) {
       return;
     }
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      showToast('error', keyCheck.message, keyCheck.technicalDetail);
+      return;
+    }
     setIsApplyingCorrections(true);
     try {
       const res = await applyDevilAdvocateCorrections({
@@ -385,7 +412,11 @@ export const AnalyzerDocumentEditor: React.FC<AnalyzerDocumentEditorProps> = ({
         previewContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
       }
     } catch (err: any) {
-      showToast('error', err?.message || 'Gagal menerapkan koreksi ke naskah utama.');
+      showToast(
+        'error',
+        err?.message || 'Gagal menerapkan koreksi ke naskah utama.',
+        extractTechnicalDetailFromError(err)
+      );
     } finally {
       setIsApplyingCorrections(false);
     }
@@ -757,7 +788,7 @@ export const AnalyzerDocumentEditor: React.FC<AnalyzerDocumentEditorProps> = ({
       {/* Inline Toast Feedback */}
       {toast && (
         <div
-          className={`px-4 py-2 border-b text-xs flex items-center justify-between gap-2 ${
+          className={`px-4 py-2 border-b text-xs flex items-start justify-between gap-2 ${
             toast.type === 'success'
               ? isLight
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
@@ -767,13 +798,21 @@ export const AnalyzerDocumentEditor: React.FC<AnalyzerDocumentEditorProps> = ({
               : 'bg-rose-950/60 border-rose-500/40 text-rose-200'
           }`}
         >
-          <div className="flex items-center gap-2">
-            {toast.type === 'success' ? (
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-            ) : (
-              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2">
+              {toast.type === 'success' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{toast.message}</span>
+            </div>
+            {toast.type === 'error' && (
+              <TechnicalErrorBox
+                technicalError={toast.technicalError}
+                message={toast.message}
+              />
             )}
-            <span>{toast.message}</span>
           </div>
           <button
             type="button"

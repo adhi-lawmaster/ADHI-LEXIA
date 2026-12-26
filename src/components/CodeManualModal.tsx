@@ -1,5 +1,27 @@
-import React, { useState } from 'react';
-import { X, Copy, Check, Code2, Server, Globe, FileCode } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import {
+  X,
+  Copy,
+  Check,
+  Code2,
+  Server,
+  Globe,
+  FileCode,
+  KeyRound,
+  Eye,
+  EyeOff,
+  Trash2,
+  ShieldCheck,
+  AlertTriangle,
+  Save,
+} from 'lucide-react';
+import {
+  ApiKeyStatus,
+  clearManualApiKey,
+  getApiKeyStatus,
+  getStoredManualApiKey,
+  saveManualApiKey,
+} from '../services/apiKeyService';
 
 interface CodeManualModalProps {
   isOpen: boolean;
@@ -8,8 +30,41 @@ interface CodeManualModalProps {
 
 export const CodeManualModal: React.FC<CodeManualModalProps> = ({ isOpen, onClose }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [apiKeyInput, setApiKeyInput] = useState<string>('');
+  const [showApiKey, setShowApiKey] = useState<boolean>(false);
+  const [keyStatus, setKeyStatus] = useState<ApiKeyStatus | null>(null);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setApiKeyInput(getStoredManualApiKey());
+    setSaveNotice(null);
+    getApiKeyStatus(true).then(setKeyStatus);
+  }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const handleSaveKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const saved = saveManualApiKey(apiKeyInput);
+    const updated = await getApiKeyStatus(true);
+    setKeyStatus(updated);
+    setSaveNotice(
+      saved
+        ? 'API Key manual berhasil disimpan ke browser (localStorage) dan akan diprioritaskan pada seluruh modul ADHI LEXIA.'
+        : 'API Key manual dikosongkan. Sistem akan membaca dari environment bawaan (jika tersedia).'
+    );
+    setTimeout(() => setSaveNotice(null), 5000);
+  };
+
+  const handleClearKey = async () => {
+    clearManualApiKey();
+    setApiKeyInput('');
+    const updated = await getApiKeyStatus(true);
+    setKeyStatus(updated);
+    setSaveNotice('API Key manual dihapus dari localStorage.');
+    setTimeout(() => setSaveNotice(null), 4000);
+  };
 
   const handleCopy = (key: string, code: string) => {
     navigator.clipboard.writeText(code);
@@ -265,6 +320,118 @@ Wajib hasilkan 3 Paket Utama secara lengkap tanpa memotong baris:
 
         {/* Modal Scroll Content */}
         <div className="overflow-y-auto p-6 space-y-6 text-xs text-slate-300">
+          {/* Interactive Gemini API Key Configuration (Priority Order) */}
+          <div className="p-4 rounded-xl bg-slate-950 border border-indigo-500/40 space-y-3 shadow-inner">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-indigo-950 border border-indigo-500/40 flex items-center justify-center text-indigo-400">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-100 text-xs">
+                    KONFIGURASI GEMINI API KEY (PRIORITAS PEMBACAAN)
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Urutan pembacaan otomatis: (1) Kunci tersimpan di browser (localStorage) → (2) Environment bawaan AI Studio.
+                  </p>
+                </div>
+              </div>
+
+              {keyStatus && (
+                <div
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold shrink-0 ${
+                    keyStatus.hasKey
+                      ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-300'
+                      : 'bg-rose-950/80 border-rose-500/50 text-rose-300'
+                  }`}
+                >
+                  {keyStatus.hasKey ? (
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {keyStatus.source === 'manual-local'
+                      ? `Aktif: Manual (localStorage • ${keyStatus.maskedPreview})`
+                      : keyStatus.source === 'vite-env'
+                      ? `Aktif: Env VITE_GEMINI_API_KEY (${keyStatus.maskedPreview})`
+                      : keyStatus.source === 'server-env'
+                      ? 'Aktif: Env Server (GEMINI_API_KEY)'
+                      : 'Belum Ada API Key'}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <form onSubmit={handleSaveKey} className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <input
+                  type={showApiKey ? 'text' : 'password'}
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  placeholder="Masukkan Gemini API Key Anda (AIza...) untuk prioritas lokal..."
+                  autoComplete="off"
+                  className="w-full pl-3 pr-9 py-2 rounded-lg bg-slate-900 border border-slate-700 focus:border-indigo-500 focus:outline-none text-slate-100 font-mono text-xs placeholder:text-slate-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowApiKey((v) => !v)}
+                  title={showApiKey ? 'Sembunyikan API Key' : 'Tampilkan API Key'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs transition-colors cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Simpan API Key</span>
+                </button>
+                {keyStatus?.hasManualKey && (
+                  <button
+                    type="button"
+                    onClick={handleClearKey}
+                    title="Hapus API Key lokal dari localStorage"
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-rose-950/70 hover:text-rose-200 border border-slate-700 hover:border-rose-500/40 text-slate-300 text-xs transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Hapus</span>
+                  </button>
+                )}
+              </div>
+            </form>
+
+            {saveNotice && (
+              <div className="px-3 py-2 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-emerald-200 text-[11px]">
+                {saveNotice}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-400">
+              <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-slate-800 flex items-center justify-between">
+                <span>1. Manual localStorage:</span>
+                <span className={keyStatus?.hasManualKey ? 'text-emerald-400 font-semibold' : 'text-slate-500'}>
+                  {keyStatus?.hasManualKey ? 'Tersedia (Diprioritaskan)' : 'Kosong'}
+                </span>
+              </div>
+              <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-slate-800 flex items-center justify-between">
+                <span>2. Env Server / VITE:</span>
+                <span
+                  className={
+                    keyStatus?.hasServerEnvKey || keyStatus?.hasViteEnvKey
+                      ? 'text-cyan-400 font-semibold'
+                      : 'text-slate-500'
+                  }
+                >
+                  {keyStatus?.hasServerEnvKey || keyStatus?.hasViteEnvKey ? 'Tersedia (Fallback)' : 'Kosong'}
+                </span>
+              </div>
+            </div>
+          </div>
+
           {/* Architecture Diagram */}
           <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
             <h3 className="font-bold text-slate-200 flex items-center gap-2 text-xs">

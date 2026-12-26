@@ -6,6 +6,11 @@ import type {
   ExecutiveBriefRequest,
   ExecutiveBriefRiskItem,
 } from '../types';
+import {
+  ApiRequestError,
+  MISSING_API_KEY_CODE,
+  getGeminiRequestHeaders,
+} from './apiKeyService';
 
 function cleanPlainText(raw: string): string {
   return String(raw || '')
@@ -35,6 +40,7 @@ export function buildLocalExecutiveBrief(params: {
   scorecardScore?: number | null;
   citationSummary?: ExecutiveBriefCitationSummary | null;
   notice?: string;
+  technicalError?: string;
 }): ExecutiveBriefData {
   const {
     moduleType,
@@ -44,6 +50,7 @@ export function buildLocalExecutiveBrief(params: {
     scorecardScore,
     citationSummary,
     notice,
+    technicalError,
   } = params;
 
   const lines = documentMarkdown.split('\n');
@@ -197,6 +204,7 @@ export function buildLocalExecutiveBrief(params: {
     sourceNotice:
       notice ||
       'Ringkasan disusun dari ekstraksi langsung naskah (fallback lokal). Periksa dan sesuaikan teks sebelum didistribusikan kepada pimpinan.',
+    technicalError,
   };
 }
 
@@ -211,19 +219,32 @@ export async function generateExecutiveBrief(
   try {
     const resp = await fetch('/v1/executive-brief/generate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getGeminiRequestHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
       signal,
     });
 
     const data = await resp.json().catch(() => null);
     if (!resp.ok || !data?.success || !data?.brief) {
-      throw new Error(data?.message || `HTTP ${resp.status}`);
+      throw new ApiRequestError(data?.message || `HTTP ${resp.status}`, {
+        status: resp.status,
+        code: data?.code,
+        technicalError:
+          data?.technicalError ||
+          `[Detail Teknis: Error ${resp.status} - ${data?.message || resp.statusText || 'Request failed'}]`,
+      });
     }
 
     return data.brief as ExecutiveBriefData;
   } catch (err: any) {
     if (err?.name === 'AbortError') throw err;
+    if (err instanceof ApiRequestError && err.code === MISSING_API_KEY_CODE) {
+      throw err;
+    }
+    const techDetail =
+      err instanceof ApiRequestError
+        ? err.technicalError
+        : `[Detail Teknis: Error 500 - ${err?.message || 'Koneksi gagal'}]`;
     return buildLocalExecutiveBrief({
       moduleType: payload.moduleType,
       documentMarkdown: payload.documentMarkdown,
@@ -232,7 +253,8 @@ export async function generateExecutiveBrief(
       scorecardScore: payload.scorecardScore,
       citationSummary: payload.citationSummary,
       notice:
-        'Layanan AI sedang sibuk; ringkasan satu halaman disusun secara instan dari struktur naskah utama. Anda tetap dapat menyunting teks sebelum ekspor.',
+        'Layanan analisis AI sedang mengalami kendala/kepadatan sementara; ringkasan satu halaman disusun secara instan dari struktur naskah utama (fallback lokal). Anda tetap dapat menyunting teks sebelum ekspor.',
+      technicalError: techDetail,
     });
   }
 }

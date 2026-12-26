@@ -44,7 +44,12 @@ import {
 import { exportToDocx, exportLegalOpinionToPdf } from '../../utils/documentExporter';
 import { AdhiLexiaLogo } from '../AdhiLexiaLogo';
 import { TwoTierChatInput } from '../TwoTierChatInput';
+import { TechnicalErrorBox } from '../TechnicalErrorBox';
 import { ConsultationHistoryDrawer } from './ConsultationHistoryDrawer';
+import {
+  ensureApiKeyBeforeAnalysis,
+  extractTechnicalDetailFromError,
+} from '../../services/apiKeyService';
 
 const JUSTITIA_LOGO_URL = '/assets/aistudio/Justice__Small__854bff18.png';
 
@@ -92,6 +97,7 @@ export const LegalConsultationRoomWorkspace: React.FC<LegalConsultationRoomWorks
   const [isStreaming, setIsStreaming] = useState(false);
   const [useWebGrounding, setUseWebGrounding] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorTechDetail, setErrorTechDetail] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [isExporting, setIsExporting] = useState<'docx' | 'pdf' | null>(null);
@@ -396,7 +402,15 @@ export const LegalConsultationRoomWorkspace: React.FC<LegalConsultationRoomWorks
 
     if ((!textToSend && readyAttachments.length === 0) || isStreaming) return;
 
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      setErrorMsg(keyCheck.message);
+      setErrorTechDetail(keyCheck.technicalDetail);
+      return;
+    }
+
     setErrorMsg(null);
+    setErrorTechDetail(null);
     if (overrideText === undefined) {
       setInputValue('');
     }
@@ -540,8 +554,9 @@ export const LegalConsultationRoomWorkspace: React.FC<LegalConsultationRoomWorks
             upsertSessionMessages(targetSessionId, finalized);
             streamingMessagesRef.current = null;
           },
-          onError: (msg) => {
+          onError: (msg, meta) => {
             setErrorMsg(msg);
+            setErrorTechDetail(meta?.technicalError || extractTechnicalDetailFromError(msg));
           },
         },
         controller.signal
@@ -550,6 +565,7 @@ export const LegalConsultationRoomWorkspace: React.FC<LegalConsultationRoomWorks
       if (err?.name !== 'AbortError') {
         const msg = err?.message || 'Gagal terhubung ke server Legal Consultation Room.';
         setErrorMsg(msg);
+        setErrorTechDetail(extractTechnicalDetailFromError(err));
         const errored = liveMessages.map((m) =>
           m.id === aiMsgId
             ? {
@@ -1318,19 +1334,25 @@ export const LegalConsultationRoomWorkspace: React.FC<LegalConsultationRoomWorks
         {/* Inline Error Banner */}
         {errorMsg && (
           <div
-            className={`mx-4 mb-2 px-3 py-2 rounded-xl border text-[11px] flex items-center justify-between gap-2 ${
+            className={`mx-4 mb-2 px-3 py-2 rounded-xl border text-[11px] flex items-start justify-between gap-2 ${
               isLight
                 ? 'bg-red-50 border-red-200 text-red-900'
                 : 'bg-rose-950/70 border-rose-500/40 text-rose-200'
             }`}
           >
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{errorMsg}</span>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span className="leading-snug">{errorMsg}</span>
+              </div>
+              <TechnicalErrorBox technicalError={errorTechDetail} message={errorMsg} />
             </div>
             <button
               type="button"
-              onClick={() => setErrorMsg(null)}
+              onClick={() => {
+                setErrorMsg(null);
+                setErrorTechDetail(null);
+              }}
               className="font-bold underline shrink-0 cursor-pointer"
             >
               Tutup

@@ -1,3 +1,5 @@
+import { ApiRequestError, getGeminiRequestHeaders } from './apiKeyService';
+
 export interface DevilAdvocateAuditRequest {
   moduleType: 'legal_opinion' | 'draft_analyzer';
   documentMarkdown: string;
@@ -33,7 +35,7 @@ export async function runDevilAdvocateAudit(
 ): Promise<DevilAdvocateAuditResponse> {
   const response = await fetch('/v1/devil-advocate-audit', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getGeminiRequestHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
     signal,
   });
@@ -46,8 +48,15 @@ export async function runDevilAdvocateAudit(
   }
 
   if (!response.ok || !data?.success || !data?.critiqueMarkdown) {
-    throw new Error(
-      data?.message || `Gagal menjalankan uji kelemahan analisis (HTTP ${response.status}).`
+    throw new ApiRequestError(
+      data?.message || `Gagal menjalankan uji kelemahan analisis (HTTP ${response.status}).`,
+      {
+        status: response.status,
+        code: data?.code,
+        technicalError:
+          data?.technicalError ||
+          `[Detail Teknis: Error ${response.status} - ${data?.message || response.statusText || 'Request failed'}]`,
+      }
     );
   }
 
@@ -78,7 +87,7 @@ export async function applyDevilAdvocateCorrections(
 ): Promise<ApplyDevilAdvocateCorrectionsResponse> {
   const response = await fetch('/v1/apply-devil-advocate-corrections', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getGeminiRequestHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
     signal,
   });
@@ -91,8 +100,15 @@ export async function applyDevilAdvocateCorrections(
   }
 
   if (!response.ok || !data?.success || !data?.revisedMarkdown) {
-    throw new Error(
-      data?.message || `Gagal menerapkan koreksi ke naskah utama (HTTP ${response.status}).`
+    throw new ApiRequestError(
+      data?.message || `Gagal menerapkan koreksi ke naskah utama (HTTP ${response.status}).`,
+      {
+        status: response.status,
+        code: data?.code,
+        technicalError:
+          data?.technicalError ||
+          `[Detail Teknis: Error ${response.status} - ${data?.message || response.statusText || 'Request failed'}]`,
+      }
     );
   }
 

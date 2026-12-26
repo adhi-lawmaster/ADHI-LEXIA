@@ -49,6 +49,9 @@ export interface LegalDraftResponse {
   generatedAt: string;
   error?: string;
   message?: string;
+  code?: string;
+  isFallback?: boolean;
+  technicalError?: string;
 }
 
 export type VisualTheme = 'default-dark' | 'light-judicial' | 'amber-crimson';
@@ -67,6 +70,8 @@ export interface ParsedLegalBundle {
   penjelasanAkademis: string;
   modelUsed?: string;
   themeMetadata?: ThemeMetadata;
+  isFallback?: boolean;
+  technicalError?: string;
 }
 
 export interface SamplePrompt {
@@ -165,6 +170,8 @@ export interface AnalyzeStageResponse {
   summary: string;
   completedAt: string;
   message?: string;
+  isFallback?: boolean;
+  technicalError?: string;
 }
 
 export interface AnalyzeStreamRequest {
@@ -245,6 +252,7 @@ export interface CitationComparisonResponse {
   groundingNotice?: string;
   model: string;
   checkedAt: string;
+  technicalError?: string;
 }
 
 export type LegalOpinionMethod = 'FIRAC' | 'CIRAC' | 'IRAC';
@@ -523,6 +531,7 @@ export interface ExecutiveBriefData {
   sumberModul: ExecutiveBriefModuleType;
   sourceMode: 'ai-synthesized' | 'local-extracted';
   sourceNotice?: string;
+  technicalError?: string;
   model?: string;
 }
 

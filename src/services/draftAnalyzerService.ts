@@ -19,6 +19,7 @@ import {
   CitationComparisonResponse,
   ExtractDocumentTextResponse,
 } from '../types';
+import { ApiRequestError, getGeminiRequestHeaders } from './apiKeyService';
 
 export const INITIAL_ANALYZER_STAGES: AnalyzerStageItem[] = [
   {
@@ -146,13 +147,22 @@ export async function analyzeDraftStage(
 ): Promise<AnalyzeStageResponse> {
   const response = await fetch('/v1/analyze-draft-stage', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getGeminiRequestHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
 
-  const data = await response.json();
-  if (!response.ok || !data.success) {
-    throw new Error(data.message || `Gagal menganalisis tahap ${payload.stage}.`);
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data?.success) {
+    throw new ApiRequestError(
+      data?.message || `Gagal menganalisis tahap ${payload.stage}.`,
+      {
+        status: response.status,
+        code: data?.code,
+        technicalError:
+          data?.technicalError ||
+          `[Detail Teknis: Error ${response.status} - ${data?.message || response.statusText || 'Request failed'}]`,
+      }
+    );
   }
   return data as AnalyzeStageResponse;
 }
@@ -160,8 +170,15 @@ export async function analyzeDraftStage(
 export interface AnalyzeStreamHandlers {
   onStart?: (model: string) => void;
   onChunk?: (text: string) => void;
-  onDone?: (model: string, completedAt: string) => void;
-  onError?: (message: string) => void;
+  onDone?: (
+    model: string,
+    completedAt: string,
+    meta?: { isFallback?: boolean; technicalError?: string }
+  ) => void;
+  onError?: (
+    message: string,
+    meta?: { code?: string; technicalError?: string }
+  ) => void;
   signal?: AbortSignal;
 }
 
@@ -171,20 +188,28 @@ export async function analyzeDraftStream(
 ): Promise<void> {
   const response = await fetch('/v1/analyze-draft-stream', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getGeminiRequestHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
     signal: handlers.signal,
   });
 
   if (!response.ok || !response.body) {
     let errMsg = `Gagal memulai streaming analisis (HTTP ${response.status}).`;
+    let errCode: string | undefined;
+    let technicalError = `[Detail Teknis: Error ${response.status} - ${response.statusText || 'Request failed'}]`;
     try {
       const errData = await response.json();
       if (errData?.message) errMsg = errData.message;
+      if (errData?.code) errCode = errData.code;
+      if (errData?.technicalError) technicalError = errData.technicalError;
     } catch {
       // Gunakan pesan default bila respons bukan JSON
     }
-    throw new Error(errMsg);
+    throw new ApiRequestError(errMsg, {
+      status: response.status,
+      code: errCode,
+      technicalError,
+    });
   }
 
   const reader = response.body.getReader();
@@ -205,6 +230,9 @@ export async function analyzeDraftStream(
         text?: string;
         completedAt?: string;
         message?: string;
+        code?: string;
+        isFallback?: boolean;
+        technicalError?: string;
       };
 
       if (evt.type === 'start' && evt.model) {
@@ -213,9 +241,22 @@ export async function analyzeDraftStream(
         handlers.onChunk?.(evt.text);
       } else if (evt.type === 'done') {
         receivedDone = true;
-        handlers.onDone?.(evt.model || 'gemini-3.5-flash-lite', evt.completedAt || new Date().toISOString());
+        handlers.onDone?.(
+          evt.model || 'gemini-3.5-flash-lite',
+          evt.completedAt || new Date().toISOString(),
+          {
+            isFallback: evt.isFallback,
+            technicalError: evt.technicalError,
+          }
+        );
       } else if (evt.type === 'error') {
-        handlers.onError?.(evt.message || 'Terjadi kesalahan saat streaming analisis.');
+        handlers.onError?.(
+          evt.message || 'Terjadi kesalahan saat streaming analisis.',
+          {
+            code: evt.code,
+            technicalError: evt.technicalError,
+          }
+        );
       }
     } catch {
       // Abaikan fragmen JSON tidak lengkap bila ada
@@ -641,7 +682,7 @@ export async function compareDraftCitations(
 ): Promise<CitationComparisonResponse> {
   const response = await fetch('/v1/analyzer/compare-citations', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getGeminiRequestHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
     signal,
   });
@@ -654,8 +695,15 @@ export async function compareDraftCitations(
   }
 
   if (!response.ok || !data?.success) {
-    throw new Error(
-      data?.message || `Gagal membandingkan sitasi regulasi (HTTP ${response.status}).`
+    throw new ApiRequestError(
+      data?.message || `Gagal membandingkan sitasi regulasi (HTTP ${response.status}).`,
+      {
+        status: response.status,
+        code: data?.code,
+        technicalError:
+          data?.technicalError ||
+          `[Detail Teknis: Error ${response.status} - ${data?.message || response.statusText || 'Request failed'}]`,
+      }
     );
   }
 

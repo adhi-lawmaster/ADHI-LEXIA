@@ -19,7 +19,9 @@ import {
   Palette,
   Braces,
   FileType,
+  AlertTriangle,
 } from 'lucide-react';
+import { TechnicalErrorBox } from './TechnicalErrorBox';
 import { DocumentTab, ParsedLegalBundle, ReferenceFileInfo, VisualTheme } from '../types';
 import {
   exportToPdf,
@@ -802,6 +804,27 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
             >
               ✕
             </button>
+          </div>
+        )}
+
+        {/* Statutory Fallback & Transparent Error Diagnostic Banner */}
+        {(bundle.isFallback || bundle.modelUsed === 'gemini-statutory-engine' || bundle.technicalError) && (
+          <div
+            className={`p-3 rounded-xl border text-xs ${
+              isLight
+                ? 'bg-amber-50 border-amber-300 text-amber-950'
+                : 'bg-amber-950/40 border-amber-500/40 text-amber-200'
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+              <div className="flex-1 min-w-0">
+                <span className="font-semibold">
+                  Mode Statutory Fallback Aktif: Layanan analisis AI mengalami kendala/kepadatan sementara sehingga bundel disusun menggunakan mesin cadangan terstruktur.
+                </span>
+                <TechnicalErrorBox technicalError={bundle.technicalError} />
+              </div>
+            </div>
           </div>
         )}
 

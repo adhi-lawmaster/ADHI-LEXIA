@@ -4,6 +4,7 @@ import {
   TelaahanStafStageItem,
   TelaahanStafStreamRequest,
 } from '../types';
+import { ApiRequestError, getGeminiRequestHeaders } from './apiKeyService';
 
 export const TELAAHAN_STAF_STAGE_TEMPLATES: Array<{
   id: TelaahanStafStageId;
@@ -148,8 +149,10 @@ export interface TelaahanStafStreamCallbacks {
     groundedSources: GroundedSourceItem[];
     groundingMode: 'google-search' | 'quota-fallback' | 'closed-mode';
     groundingNotice?: string;
+    isFallback?: boolean;
+    technicalError?: string;
   }) => void;
-  onError?: (message: string) => void;
+  onError?: (message: string, details?: { code?: string; technicalError?: string }) => void;
 }
 
 /**
@@ -163,20 +166,28 @@ export async function streamTelaahanStafConsultation(
 ): Promise<void> {
   const response = await fetch('/v1/telaahan-staf-stream', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getGeminiRequestHeaders(),
     body: JSON.stringify(payload),
     signal,
   });
 
   if (!response.ok || !response.body) {
     let errText = `Server mengembalikan status ${response.status}.`;
+    let errCode: string | undefined;
+    let technicalError: string | undefined;
     try {
       const json = await response.json();
       if (json?.message) errText = json.message;
+      if (json?.code) errCode = json.code;
+      if (json?.technicalError) technicalError = json.technicalError;
     } catch {
       // Abaikan bila respons bukan JSON
     }
-    throw new Error(errText);
+    throw new ApiRequestError(errText, {
+      status: response.status,
+      code: errCode,
+      technicalError,
+    });
   }
 
   const reader = response.body.getReader();
@@ -185,6 +196,8 @@ export async function streamTelaahanStafConsultation(
   let sseBuffer = '';
   let rawStream = '';
   let usedModel = 'gemini-helium';
+  let isFallback = false;
+  let technicalError: string | undefined;
   let lastStageEmitted: TelaahanStafStageId | null = null;
   let lastDocEmitted = '';
   let lastChatEmitted = '';
@@ -288,9 +301,20 @@ export async function streamTelaahanStafConsultation(
           rawStream += evt.text;
           processAccumulated();
         } else if (evt.type === 'error') {
-          callbacks.onError?.(evt.message || 'Terjadi kesalahan saat menyusun Telaahan Staf.');
+          if (typeof evt.technicalError === 'string') {
+            technicalError = evt.technicalError;
+          }
+          callbacks.onError?.(
+            evt.message || 'Terjadi kesalahan saat menyusun Telaahan Staf.',
+            {
+              code: evt.code,
+              technicalError: evt.technicalError,
+            }
+          );
         } else if (evt.type === 'done') {
           if (evt.model) usedModel = evt.model;
+          if (typeof evt.isFallback === 'boolean') isFallback = evt.isFallback;
+          if (typeof evt.technicalError === 'string') technicalError = evt.technicalError;
           processAccumulated();
         }
       } catch {
@@ -314,5 +338,7 @@ export async function streamTelaahanStafConsultation(
     groundedSources: Array.from(groundedSourcesMap.values()),
     groundingMode,
     groundingNotice,
+    isFallback,
+    technicalError,
   });
 }

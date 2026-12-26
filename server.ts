@@ -31,18 +31,169 @@ app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 /**
- * Inisialisasi Google GenAI SDK resmi (@google/genai)
- * Menggunakan User-Agent 'aistudio-build' sesuai protokol sistem
+ * ============================================================================
+ * PRIORITAS PEMBACAAN API KEY & DIAGNOSTIK ERROR GEMINI
+ * ============================================================================
+ * Urutan prioritas:
+ *   1. (a) API Key dari menu "Manual Integrasi API" (header X-Gemini-Api-Key dari localStorage)
+ *   2. (b) Environment bawaan AI Studio: process.env.GEMINI_API_KEY
  */
-const apiKey = process.env.GEMINI_API_KEY || '';
-const ai = new GoogleGenAI({
-  apiKey: apiKey,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+const MISSING_API_KEY_CODE = 'MISSING_API_KEY';
+const MISSING_API_KEY_MESSAGE =
+  'API Key Gemini belum ditemukan di "Manual Integrasi API" (localStorage) maupun environment server (GEMINI_API_KEY / VITE_GEMINI_API_KEY). Silakan buka menu "Manual Integrasi API" dan masukkan API Key Gemini Anda sebelum memulai analisis.';
+
+function resolveGeminiClient(req: Request): {
+  ai: GoogleGenAI | null;
+  apiKey: string;
+  source: 'manual-header' | 'server-env' | 'none';
+} {
+  const headerKey = String(req.get('x-gemini-api-key') || '').trim();
+  const envKey = String(process.env.GEMINI_API_KEY || '').trim();
+  const resolvedKey = headerKey || envKey;
+  if (!resolvedKey) {
+    return { ai: null, apiKey: '', source: 'none' };
+  }
+  return {
+    ai: new GoogleGenAI({
+      apiKey: resolvedKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    }),
+    apiKey: resolvedKey,
+    source: headerKey ? 'manual-header' : 'server-env',
+  };
+}
+
+function extractGeminiErrorDetails(err: unknown): {
+  status?: number;
+  rawMessage: string;
+  technicalDetail: string;
+} {
+  const anyErr = err as any;
+  let status: number | undefined =
+    typeof anyErr?.status === 'number'
+      ? anyErr.status
+      : typeof anyErr?.statusCode === 'number'
+      ? anyErr.statusCode
+      : typeof anyErr?.code === 'number'
+      ? anyErr.code
+      : typeof anyErr?.error?.code === 'number'
+      ? anyErr.error.code
+      : undefined;
+
+  let rawMessage: string =
+    anyErr?.error?.message ||
+    anyErr?.message ||
+    (typeof err === 'string' ? err : String(err || 'Unknown Gemini API error'));
+
+  const tryExtractFromJsonPayload = (payload: unknown): string | null => {
+    if (!payload) return null;
+    try {
+      const parsed = typeof payload === 'string' ? JSON.parse(payload) : payload;
+      const root = Array.isArray(parsed) ? parsed[0] : parsed;
+      const nested = root?.error || root;
+      if (!status && typeof nested?.code === 'number') {
+        status = nested.code;
+      }
+      if (typeof nested?.message === 'string' && nested.message.trim()) {
+        return nested.message.trim();
+      }
+      if (Array.isArray(nested?.details)) {
+        for (const d of nested.details) {
+          if (typeof d?.message === 'string' && d.message.trim()) {
+            return d.message.trim();
+          }
+        }
+      }
+    } catch {
+      if (typeof payload === 'string') {
+        const msgMatch = payload.match(/"message"\s*:\s*"([^"]+)"/);
+        if (msgMatch?.[1]?.trim()) {
+          return msgMatch[1].trim();
+        }
+      }
+    }
+    return null;
+  };
+
+  // Coba ekstrak pesan asli dari body/data JSON (umum pada SDK Interactions / Fetch error)
+  const candidatePayloads = [
+    anyErr?.error,
+    anyErr?.body,
+    anyErr?.data,
+    anyErr?.response?.data,
+    anyErr?.rawError,
+    anyErr?.cause?.body,
+    anyErr?.cause?.message,
+  ];
+  for (const candidate of candidatePayloads) {
+    const extracted = tryExtractFromJsonPayload(candidate);
+    if (extracted) {
+      rawMessage = extracted;
+      break;
+    }
+  }
+
+  if (typeof rawMessage === 'string') {
+    const trimmed = rawMessage.trim();
+    const jsonStart = trimmed.search(/[\{\[]/);
+    if (jsonStart >= 0) {
+      const extracted = tryExtractFromJsonPayload(trimmed.slice(jsonStart));
+      if (extracted) {
+        rawMessage = extracted;
+      } else if (trimmed.includes('"httpMeta"') && jsonStart > 0) {
+        const prefix = trimmed.slice(0, jsonStart).replace(/:\s*$/, '').trim();
+        if (prefix) rawMessage = prefix;
+      }
+    }
+  }
+
+  if (!status && typeof rawMessage === 'string') {
+    const statusMatch = rawMessage.match(/\b(400|401|403|404|408|409|429|500|502|503|504)\b/);
+    if (statusMatch) {
+      status = Number(statusMatch[1]);
+    }
+  }
+
+  const cleanMsg = String(rawMessage || 'Unknown Gemini API error')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 260);
+
+  const technicalDetail = status
+    ? `[Detail Teknis: Error ${status} - ${cleanMsg}]`
+    : `[Detail Teknis: Error - ${cleanMsg}]`;
+
+  return { status, rawMessage: cleanMsg, technicalDetail };
+}
+
+function isGroundingOrQuotaError(errDetails: { status?: number; rawMessage: string }): {
+  shouldRetryWithoutGrounding: boolean;
+  isQuota: boolean;
+} {
+  const msg = errDetails.rawMessage || '';
+  const isInvalidKey =
+    /api.?key.*(not valid|invalid|expired|missing)|API_KEY_INVALID|pass a valid api key/i.test(
+      msg
+    );
+  const isQuota =
+    errDetails.status === 429 ||
+    /429|quota|RESOURCE_EXHAUSTED|rate.?limit|exceeded/i.test(msg);
+  const isGroundingRejected =
+    !isInvalidKey &&
+    (errDetails.status === 400 ||
+      errDetails.status === 403 ||
+      /google.?search|grounding|search_?tool|tool.*not.*(support|enable|allow|available)|permission|unsupported/i.test(
+        msg
+      ));
+  return {
+    shouldRetryWithoutGrounding: !isInvalidKey && (isQuota || isGroundingRejected),
+    isQuota,
+  };
+}
 
 /**
  * SYSTEM INSTRUCTION:
@@ -202,7 +353,8 @@ function generateEmergencyLegalBundle(
   command: string,
   statutoryName: string = 'UU_No_17_Tahun_2023',
   empiricalName: string = 'Data_Kesehatan_Daerah',
-  documentType: string = 'Perbup'
+  documentType: string = 'Perbup',
+  technicalError?: string
 ): string {
   const cleanCmd = (command || 'Penyelenggaraan dan Penguatan Sistem Kesehatan Daerah').trim();
   const lowerCmd = cleanCmd.toLowerCase();
@@ -214,251 +366,19 @@ function generateEmergencyLegalBundle(
     lowerCmd.includes('keputusan bupati') ||
     lowerCmd.includes('beschikking');
 
-  if (isSK) {
-    return BENCHMARK_BADUNG_SK_BUNDLE;
+  const baseBundle = isSK
+    ? BENCHMARK_BADUNG_SK_BUNDLE
+    : documentType === 'Perda' ||
+      lowerCmd.includes('perda') ||
+      lowerCmd.includes('peraturan daerah')
+    ? BENCHMARK_BADUNG_PERDA_BUNDLE
+    : BENCHMARK_BADUNG_LEGAL_BUNDLE;
+
+  if (!technicalError) {
+    return baseBundle;
   }
 
-  const isPerda =
-    documentType === 'Perda' ||
-    lowerCmd.includes('perda') ||
-    lowerCmd.includes('peraturan daerah');
-
-  if (isPerda) {
-    return BENCHMARK_BADUNG_PERDA_BUNDLE;
-  }
-
-  // Default / Perbup:
-  return BENCHMARK_BADUNG_LEGAL_BUNDLE;
-
-  const year = new Date().getFullYear();
-
-  return `---
-{
-  "suggested_theme": "dark-emerald",
-  "document_type": "Peraturan_Kesehatan",
-  "jurisdiction": "Pemerintah_Daerah"
-}
----
-
-# 🏛️ ADHI LEXIA - BERKAS REGULASI SEKTOR KESEHATAN DAERAH
-⚖️ (Standar Pembentukan Perundang-Undangan Berdasarkan UU No. 12/2011 jo. UU No. 13/2022)
-
-# PART 1: NASKAH AKADEMIK (ACADEMIC PAPER)
-### 📜 RANCANGAN PERATURAN DAERAH TENTANG PENYELENGGARAAN SEKTOR KESEHATAN DAERAH BERDASARKAN UNDANG-UNDANG NOMOR 17 TAHUN 2023 DAN PERATURAN PEMERINTAH NOMOR 28 TAHUN 2024
-
----
-
-### BAB I: PENDAHULUAN
-#### A. Latar Belakang
-Kesehatan merupakan hak fundamental setiap warga negara dan salah satu pilar utama kesejahteraan umum sebagaimana diamanatkan dalam Pasal 28H ayat (1) Undang-Undang Dasar Negara Republik Indonesia Tahun 1945. Transformasi sistem hukum kesehatan nasional pasca berlakunya Undang-Undang Nomor 17 Tahun 2023 tentang Kesehatan dan Peraturan Pemerintah Nomor 28 Tahun 2024 tentang Peraturan Pelaksanaan Undang-Undang Nomor 17 Tahun 2023 menuntut restrukturisasi menyeluruh atas seluruh instrumen hukum kesehatan di tingkat Pemerintah Daerah.
-
-Penyusunan regulasi ini didasarkan pada mandat:
-1. Perintah Perancangan: "${cleanCmd}".
-2. Landasan Yuridis: Mengintegrasikan ketentuan UU No. 17 Tahun 2023, PP No. 28 Tahun 2024, dan amandemen terkait (${statutoryName}).
-3. Basis Empiris Daerah: Rujukan data kesehatan dan profil epidemiologis daerah (${empiricalName}).
-
-#### B. Identifikasi Masalah
-1. Bagaimana mengimplementasikan mandat integrasi layanan kesehatan primer dan rujukan di tingkat daerah sesuai norma UU 17/2023?
-2. Bagaimana mekanisme koordinasi lintas sektor dalam penanggulangan permasalahan kesehatan prioritas (pencegahan stunting, penyakit menular dan tidak menular, serta ketahanan kefarmasian)?
-3. Bagaimana skema pendanaan berbasis kinerja dan jaminan ketersediaan tenaga medis dan tenaga kesehatan yang berkeadilan di daerah?
-
-#### C. Tujuan dan Kegunaan
-1. Memberikan kepastian hukum dan pedoman operasional bagi Pemerintah Daerah, fasilitas pelayanan kesehatan, dan pemangku kepentingan dalam penyelenggaraan upaya kesehatan terpadu.
-2. Memperkuat kapasitas surveillance epidemiologis, sistem informasi kesehatan terintegrasi SatuSehat, dan kesiapsiagaan darurat krisis kesehatan.
-
----
-
-### BAB II: KAJIAN TEORETIS DAN PRAKTIK EMPIRIS
-Transformasi kesehatan daerah bertumpu pada 6 (enam) pilar transformasi sistem kesehatan nasional:
-1. Transformasi Layanan Primer (Puskesmas, Posyandu, Pustu berbasis siklus hidup).
-2. Transformasi Layanan Rujukan (Penguatan rumah sakit daerah, jejaring pengampuan layanan prioritas).
-3. Transformasi Sistem Ketahanan Kesehatan (Kemandirian sediaan farmasi dan alat kesehatan).
-4. Transformasi Pembiayaan Kesehatan (Efisiensi, efektivitas, dan peniadaan pemborosan alokasi anggaran).
-5. Transformasi SDM Kesehatan (Distribusi merata dan perlindungan hukum bagi tenaga medis/nakes).
-6. Transformasi Teknologi Kesehatan (Standardisasi data rekam medis elektronik dan interoperabilitas SatuSehat).
-
----
-
-### BAB III: EVALUASI DAN ANALISIS PERATURAN PERUNDANG-UNDANGAN TERKAIT
-1. Pasal 18 ayat (6) Undang-Undang Dasar Negara Republik Indonesia Tahun 1945.
-2. Undang-Undang Nomor 23 Tahun 2014 tentang Pemerintahan Daerah sebagaimana telah beberapa kali diubah terakhir dengan Undang-Undang Nomor 6 Tahun 2023.
-3. Undang-Undang Nomor 12 Tahun 2011 tentang Pembentukan Peraturan Perundang-undangan sebagaimana telah diubah dengan Undang-Undang Nomor 13 Tahun 2022.
-4. Undang-Undang Nomor 17 Tahun 2023 tentang Kesehatan.
-5. Peraturan Pemerintah Nomor 28 Tahun 2024 tentang Peraturan Pelaksanaan Undang-Undang Nomor 17 Tahun 2023 tentang Kesehatan.
-
----
-
-### BAB IV: LANDASAN FILOSOFIS, SOSIOLOGIS, DAN YURIDIS
-- **Landasan Filosofis**: Memanusiakan manusia dan menjamin hak asasi derajat kesehatan masyarakat yang setinggi-tingginya berlandaskan keadilan sosial Pancasila.
-- **Landasan Sosiologis**: Mengatasi kesenjangan akses layanan kesehatan, disparitas geografis daerah, dan beban ganda penyakit (double burden of disease).
-- **Landasan Yuridis**: Pelaksanaan atribusi wewenang otonomi daerah dalam urusan wajib pelayanan dasar kesehatan berdasarkan UU 23/2014, UU 17/2023, dan PP 28/2024.
-
----
-
-### BAB V: JANGKAUAN, ARAH PENGATURAN, DAN RUANG LINGKUP MATERI MUATAN
-Materi muatan meliputi: ketentuan umum, hak dan kewajiban, tata kelola layanan kesehatan primer dan rujukan, sistem informasi dan rekam medis elektronik terintegrasi, pembiayaan kesehatan, pengawasan, pembinaan, peran serta masyarakat, sanksi administratif, dan ketentuan penutup.
-
----
-
-# PART 2: DRAFT KONSEP REGULASI (LEGAL DRAFT)
-
-### RANCANGAN PERATURAN DAERAH
-NOMOR ... TAHUN ${year}
-
-TENTANG
-PENYELENGGARAAN DAN TATA KELOLA KESEHATAN DAERAH
-
-DENGAN RAHMAT TUHAN YANG MAHA ESA
-KEPALA DAERAH,
-
-**Menimbang:**
-a. bahwa untuk mewujudkan derajat kesehatan masyarakat setinggi-tingginya sebagai investasi bagi pembangunan sumber daya manusia daerah yang produktif dan berdaya saing, diperlukan sistem penyelenggaraan kesehatan yang komprehensif, terpadu, dan berkelanjutan;
-b. bahwa berlakunya Undang-Undang Nomor 17 Tahun 2023 tentang Kesehatan dan Peraturan Pemerintah Nomor 28 Tahun 2024 tentang Peraturan Pelaksanaan Undang-Undang Nomor 17 Tahun 2023 tentang Kesehatan memerlukan penyesuaian materi muatan hukum daerah guna menjamin kepastian hukum;
-c. bahwa berdasarkan pertimbangan sebagaimana dimaksud dalam huruf a dan huruf b, perlu menetapkan Peraturan Daerah tentang Penyelenggaraan dan Tata Kelola Kesehatan Daerah;
-
-**Mengingat:**
-1. Pasal 18 ayat (6) Undang-Undang Dasar Negara Republik Indonesia Tahun 1945;
-2. Undang-Undang Nomor 23 Tahun 2014 tentang Pemerintahan Daerah sebagaimana telah beberapa kali diubah terakhir dengan Undang-Undang Nomor 6 Tahun 2023;
-3. Undang-Undang Nomor 12 Tahun 2011 tentang Pembentukan Peraturan Perundang-undangan sebagaimana telah diubah dengan Undang-Undang Nomor 13 Tahun 2022;
-4. Undang-Undang Nomor 17 Tahun 2023 tentang Kesehatan (Lembaran Negara Republik Indonesia Tahun 2023 Nomor 105, Tambahan Lembaran Negara Republik Indonesia Nomor 6887);
-5. Peraturan Pemerintah Nomor 28 Tahun 2024 tentang Peraturan Pelaksanaan Undang-Undang Nomor 17 Tahun 2023 tentang Kesehatan (Lembaran Negara Republik Indonesia Tahun 2024 Nomor 135, Tambahan Lembaran Negara Republik Indonesia Nomor 6954);
-
-MEMUTUSKAN:
-Menetapkan: PERATURAN DAERAH TENTANG PENYELENGGARAAN DAN TATA KELOLA KESEHATAN DAERAH.
-
----
-
-### BAB I: KETENTUAN UMUM
-#### Pasal 1
-Dalam Peraturan Daerah ini yang dimaksud dengan:
-1. Daerah adalah Kabupaten/Kota atau Provinsi.
-2. Pemerintah Daerah adalah Kepala Daerah sebagai unsur penyelenggara Pemerintahan Daerah yang memimpin pelaksanaan urusan pemerintahan yang menjadi kewenangan daerah otonom.
-3. Kepala Daerah adalah Bupati/Walikota atau Gubernur.
-4. Dinas adalah perangkat daerah yang menyelenggarakan urusan pemerintahan di bidang kesehatan.
-5. Upaya Kesehatan adalah segala kegiatan dan/atau serangkaian kegiatan yang dilakukan secara terpadu, terintegrasi, dan berkesinambungan untuk memelihara dan meningkatkan derajat kesehatan masyarakat.
-6. Fasilitas Pelayanan Kesehatan adalah suatu alat dan/atau tempat yang digunakan untuk menyelenggarakan Upaya Kesehatan pelayanan promotif, preventif, kuratif, rehabilitatif, dan/atau paliatif.
-7. Tenaga Medis adalah dokter, dokter gigi, dan dokter spesialis/subspesialis.
-8. Tenaga Kesehatan adalah setiap orang yang mengabdikan diri dalam bidang kesehatan serta memiliki sikap profesional, pengetahuan, dan keterampilan melalui pendidikan tinggi yang untuk jenis tertentu memerlukan kewenangan untuk melakukan Upaya Kesehatan.
-9. Rekam Medis Elektronik yang selanjutnya disingkat RME adalah rekam medis yang dibuat dengan menggunakan sistem elektronik yang terintegrasi dengan platform SatuSehat nasional.
-
----
-
-### BAB II: ASAS DAN TUJUAN
-#### Pasal 2
-Penyelenggaraan Upaya Kesehatan di Daerah berasaskan:
-a. perikemanusiaan;
-b. keadilan dan kesetaraan;
-c. kemanfaatan;
-d. non-diskriminatif;
-e. penghormatan terhadap hak dan kewajiban;
-f. keberlanjutan dan kehati-hatian; dan
-g. transparansi dan akuntabilitas.
-
-#### Pasal 3
-Penyelenggaraan Kesehatan Daerah bertujuan untuk:
-a. meningkatkan derajat kesehatan masyarakat secara optimal di seluruh wilayah Daerah;
-b. menjamin terselenggaranya pelayanan kesehatan yang bermutu, terjangkau, dan merata;
-c. memperkuat ketahanan kesehatan daerah dalam pencegahan dan pengendalian penyakit serta kedaruratan kesehatan masyarakat; dan
-d. memberikan pelindungan dan kepastian hukum bagi masyarakat, Tenaga Medis, dan Tenaga Kesehatan.
-
----
-
-### BAB III: TANGGUNG JAWAB DAN WEWENANG PEMERINTAH DAERAH
-#### Pasal 4
-(1) Pemerintah Daerah bertanggung jawab atas:
-    a. ketersediaan sumber daya di bidang kesehatan yang adil dan merata bagi seluruh masyarakat;
-    b. ketersediaan Fasilitas Pelayanan Kesehatan primer dan rujukan yang memenuhi standar mutu;
-    c. penyelenggaraan Upaya Kesehatan yang bermutu, aman, dan terjangkau; dan
-    d. pemberdayaan dan peran serta aktif masyarakat dalam pembangunan kesehatan.
-(2) Dalam melaksanakan tanggung jawab sebagaimana dimaksud pada ayat (1), Pemerintah Daerah berwenang merumuskan dan menetapkan kebijakan daerah di bidang kesehatan selaras dengan rencana induk bidang kesehatan nasional.
-
----
-
-### BAB IV: PENYELENGGARAAN UPAYA KESEHATAN
-#### Bagian Kesatu: Integrasi Layanan Kesehatan Primer
-#### Pasal 5
-(1) Pemerintah Daerah wajib menyelenggarakan integrasi pelayanan kesehatan primer berbasis siklus hidup melalui Pusat Kesehatan Masyarakat (Puskesmas), Puskesmas Pembantu (Pustu), dan Pos Pelayanan Terpadu (Posyandu).
-(2) Integrasi pelayanan kesehatan primer sebagaimana dimaksud pada ayat (1) menitikberatkan pada upaya promotif dan preventif tanpa mengabaikan kuratif dan rehabilitatif.
-(3) Pelayanan kesehatan primer wajib didukung dengan sistem penapisan (screening) kesehatan massal berkala bagi seluruh kelompok usia penduduk daerah.
-
-#### Bagian Kedua: Pelayanan Kesehatan Rujukan
-#### Pasal 6
-(1) Fasilitas Pelayanan Kesehatan rujukan milik Pemerintah Daerah wajib berjejaring dengan sistem rujukan terintegrasi nasional.
-(2) Pemerintah Daerah memfasilitasi pemenuhan sarana, prasarana, alat kesehatan, dan sumber daya manusia pada rumah sakit daerah guna pencapaian standar jejaring pengampuan layanan prioritas.
-
----
-
-### BAB V: SISTEM INFORMASI DAN TEKNOLOGI KESEHATAN
-#### Pasal 7
-(1) Seluruh Fasilitas Pelayanan Kesehatan di Daerah wajib menyelenggarakan Rekam Medis Elektronik (RME).
-(2) RME sebagaimana dimaksud pada ayat (1) wajib terhubung dan interoperabel dengan platform sistem informasi kesehatan nasional (SatuSehat).
-(3) Pemerintah Daerah melalui Dinas menyelenggarakan pusat komando data kesehatan daerah (Health Command Center) untuk memantau indikator kesehatan secara real-time.
-
----
-
-### BAB VI: KETENTUAN SANKSI ADMINISTRATIF
-#### Pasal 8
-(1) Setiap pimpinan Fasilitas Pelayanan Kesehatan yang melanggar kewajiban penyelenggaraan standar mutu, integrasi RME, atau penolakan pasien gawat darurat dikenai sanksi administratif.
-(2) Sanksi administratif sebagaimana dimaksud pada ayat (1) dapat berupa:
-    a. teguran tertulis;
-    b. denda administratif;
-    c. penghentian sementara kegiatan operasional; dan/atau
-    d. pencabutan izin berusaha/rekomendasi operasional.
-(3) Ketentuan lebih lanjut mengenai tata cara pengenaan sanksi administratif diatur dalam Peraturan Kepala Daerah.
-
-> 🚨 **PERINGATAN YURIDIS / SANKSI ADMINISTRATIF & CRIMSON ALERT**:
-> Pelanggaran berat berupa penolakan pasien gawat darurat atau kelalaian pemenuhan standar mutu yang membahayakan keselamatan jiwa dikenai tindakan penghentian operasional seketika dan rekomendasi pencabutan izin fasilitas pelayanan kesehatan sesuai ketentuan hukum yang berlaku.
-
----
-
-### BAB VII: KETENTUAN PENUTUP
-#### Pasal 9
-Peraturan pelaksanaan dari Peraturan Daerah ini wajib ditetapkan paling lama 1 (satu) tahun terhitung sejak Peraturan Daerah ini diundangkan.
-
-#### Pasal 10
-Peraturan Daerah ini mulai berlaku pada tanggal diundangkan.
-
-Agar setiap orang mengetahuinya, memerintahkan pengundangan Peraturan Daerah ini dengan penempatannya dalam Lembaran Daerah.
-
-Ditetapkan di ...
-pada tanggal ... ${year}
-KEPALA DAERAH,
-
-[Tanda Tangan & Cap Jabatan]
-
-Diundangkan di ...
-pada tanggal ... ${year}
-SEKRETARIS DAERAH,
-
-[Tanda Tangan]
-
-LEMBARAN DAERAH NOMOR ... TAHUN ${year}
-
----
-
-# PART 3: PENJELASAN AKADEMIS (ELUCIDATION)
-### PENJELASAN ATAS RANCANGAN PERATURAN DAERAH TENTANG PENYELENGGARAAN DAN TATA KELOLA KESEHATAN DAERAH
-
-#### I. UMUM
-Undang-Undang Nomor 17 Tahun 2023 tentang Kesehatan mengamanatkan paradigma baru dalam tata kelola kesehatan nasional yang berorientasi pada promotif-preventif, integrasi layanan primer, penguatan sistem rujukan, dan transformasi digital. Peraturan Daerah ini hadir untuk mengoperasionalkan norma-norma pokok tersebut ke dalam konteks kewenangan otonomi daerah sebagaimana diatur dalam Undang-Undang Nomor 23 Tahun 2014 tentang Pemerintahan Daerah dan Peraturan Pemerintah Nomor 28 Tahun 2024.
-
-Peraturan Daerah ini memberikan kerangka regulasi yang kokoh bagi:
-1. Pemenuhan Standar Pelayanan Minimal (SPM) bidang kesehatan di tingkat kabupaten/kota dan provinsi.
-2. Kepastian hukum bagi keterpaduan data melalui integrasi Rekam Medis Elektronik dengan SatuSehat.
-3. Perlindungan hak-hak masyarakat atas akses pelayanan kesehatan yang setara dan berkeadilan.
-
-#### II. PASAL DEMI PASAL
-- **Pasal 1**: Cukup jelas.
-- **Pasal 2**: Cukup jelas.
-- **Pasal 3**: Cukup jelas.
-- **Pasal 4 ayat (1)**: Yang dimaksud dengan "sumber daya di bidang kesehatan" meliputi fasilitas pelayanan kesehatan, tenaga medis, tenaga kesehatan, perbekalan kesehatan, teknologi kesehatan, dan pendanaan kesehatan.
-- **Pasal 5 ayat (1)**: Integrasi pelayanan primer diwujudkan melalui kluster manajemen terpadu (Kluster Ibu dan Anak, Kluster Usia Dewasa dan Lansia, Kluster Penanggulangan Penyakit Menular, dan Kluster Lintas Pelayanan).
-- **Pasal 6 ayat (1)**: Cukup jelas.
-- **Pasal 7 ayat (1)**: Kewajiban Rekam Medis Elektronik sesuai dengan ketentuan perundang-undangan di bidang teknologi kesehatan guna menjamin kerahasiaan dan interoperabilitas data.
-- **Pasal 8 ayat (1)**: Sanksi administratif diterapkan secara berjenjang dengan mengedepankan pembinaan dan kepatuhan norma.
-- **Pasal 9**: Cukup jelas.
-- **Pasal 10**: Cukup jelas.
-`;
+  return `> **Catatan Statutory Fallback:** Layanan analisis AI sedang mengalami kendala atau kepadatan sementara sehingga sistem menampilkan bundel referensi cadangan. ${technicalError}\n\n${baseBundle}`;
 }
 
 /**
@@ -482,6 +402,19 @@ app.post('/v1/generate-legal-draft', async (req: Request, res: Response) => {
       fileName,
       fileType,
     } = req.body;
+
+    // Validasi ketersediaan API Key (a) Manual localStorage/Header -> (b) Environment AI Studio
+    const geminiClient = resolveGeminiClient(req);
+    if (!geminiClient.ai) {
+      return res.status(401).json({
+        success: false,
+        code: MISSING_API_KEY_CODE,
+        error: 'API Key Missing',
+        message: MISSING_API_KEY_MESSAGE,
+        technicalError: '[Detail Teknis: Error 401 - API Key Gemini kosong di localStorage maupun environment server]',
+      });
+    }
+    const ai = geminiClient.ai;
 
     // Validasi input perintah
     if (!command || typeof command !== 'string' || command.trim().length === 0) {
@@ -878,6 +811,8 @@ ${statutorySection}
     // ========================================================================
     let markdownDraft = '';
     let usedModel = 'gemini-3.5-flash-lite';
+    let lastErrorDetail = '';
+    let isFallback = false;
 
     const isExplicitBenchmarkRequested =
       lowerCmd.includes('rigid') ||
@@ -925,21 +860,20 @@ ${statutorySection}
           break;
         }
       } catch (genError: any) {
-        const errMessage = genError?.message || String(genError);
+        const errInfo = extractGeminiErrorDetails(genError);
+        lastErrorDetail = errInfo.technicalDetail;
         const isHighDemand =
-          errMessage.includes('503') ||
-          errMessage.includes('UNAVAILABLE') ||
-          errMessage.includes('high demand') ||
-          errMessage.includes('429') ||
-          errMessage.includes('RESOURCE_EXHAUSTED');
+          errInfo.status === 503 ||
+          errInfo.status === 429 ||
+          /503|UNAVAILABLE|high demand|429|RESOURCE_EXHAUSTED/i.test(errInfo.rawMessage);
 
         if (isHighDemand) {
           console.log(
-            `[BACKEND] Model ${modelCandidate} sedang mengalami lonjakan beban sesaat (503/429). Mengalihkan secara otomatis ke model alternatif...`
+            `[BACKEND] Model ${modelCandidate} mengalami lonjakan beban (${errInfo.technicalDetail}). Mengalihkan secara otomatis ke model alternatif...`
           );
         } else {
           console.log(
-            `[BACKEND] Model ${modelCandidate} memerlukan pengalihan cadangan. Beralih ke model berikutnya...`
+            `[BACKEND] Model ${modelCandidate} gagal (${errInfo.technicalDetail}). Beralih ke model berikutnya...`
           );
         }
 
@@ -954,9 +888,16 @@ ${statutorySection}
     // Jika seluruh panggilan API cloud gagal karena lonjakan beban serentak atau pemadaman jaringan,
     // sediakan naskah cadangan darurat terstruktur berbasis standar UU No. 17/2023 & PP No. 28/2024
     if (!markdownDraft || markdownDraft.trim().length === 0) {
-      console.log('[BACKEND] Mengaktifkan mesin penyusun regulasi statuter darurat standar UU 17/2023...');
+      isFallback = true;
+      console.log(`[BACKEND] Mengaktifkan mesin penyusun regulasi statuter darurat... ${lastErrorDetail}`);
       usedModel = 'gemini-statutory-engine';
-      markdownDraft = generateEmergencyLegalBundle(command, targetStatutoryName, targetEmpiricalName, documentType);
+      markdownDraft = generateEmergencyLegalBundle(
+        command,
+        targetStatutoryName,
+        targetEmpiricalName,
+        documentType,
+        lastErrorDetail
+      );
     }
 
     console.log(`[BACKEND] Sukses menghasilkan legal draft (${markdownDraft.length} karakter) menggunakan model ${usedModel}.`);
@@ -967,6 +908,8 @@ ${statutorySection}
     return res.status(200).json({
       success: true,
       model: usedModel,
+      isFallback,
+      technicalError: isFallback ? lastErrorDetail || undefined : undefined,
       command: command,
       documentType: documentType || 'Perbup',
       hasReferenceFile: !!(extractedEmpiricalText && extractedEmpiricalText.length > 50),
@@ -978,11 +921,13 @@ ${statutorySection}
       generatedAt: new Date().toISOString(),
     });
   } catch (error: any) {
+    const errInfo = extractGeminiErrorDetails(error);
     console.error('[BACKEND ERROR /v1/generate-legal-draft]:', error);
     return res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message || 'Terjadi kesalahan pada server saat memproses legal drafting.',
+      message: `${errInfo.rawMessage} ${errInfo.technicalDetail}`,
+      technicalError: errInfo.technicalDetail,
       details: error.stack ? error.stack.split('\n').slice(0, 3) : undefined,
     });
   }
@@ -1392,7 +1337,8 @@ ATURAN KETAT FORMAT OUTPUT:
 function generateFallbackStageAnalysis(
   stage: AnalyzerStageId,
   legalProductType: string,
-  draftFileName: string
+  draftFileName: string,
+  technicalError?: string
 ): string {
   const label =
     legalProductType === 'Perda'
@@ -1401,59 +1347,61 @@ function generateFallbackStageAnalysis(
       ? 'Keputusan Kepala Daerah (SK)'
       : 'Peraturan Kepala Daerah (Perkada)';
 
+  const techSuffix = technicalError ? ` ${technicalError}` : '';
+
   switch (stage) {
     case 'judul':
       return `| Bagian Struktur | Rumusan dalam Draf | Catatan Kritik & Analisis Yuridis | Saran Perbaikan Redaksi |
 | --- | --- | --- | --- |
-| **1. JUDUL** | Merujuk pada berkas ${draftFileName} (${label}) | Layanan AI cloud sedang padat; lakukan pemeriksaan manual atas penulisan huruf kapital seluruhnya, ketiadaan tanda titik akhir, dan kesesuaian nomenklatur dengan Lampiran II UU 12/2011 jo. UU 13/2022. | Pastikan format judul simetris tanpa titik di akhir dan sesuai kewenangan pembentuk. |
+| **1. JUDUL** | Merujuk pada berkas ${draftFileName} (${label}) | Layanan AI cloud sedang padat/gagal; lakukan pemeriksaan manual atas penulisan huruf kapital seluruhnya, ketiadaan tanda titik akhir, dan kesesuaian nomenklatur dengan Lampiran II UU 12/2011 jo. UU 13/2022.${techSuffix} | Pastikan format judul simetris tanpa titik di akhir dan sesuai kewenangan pembentuk. |
 
 > **Usulan Redaksi Final Judul:** [Periksa dan sesuaikan judul ${draftFileName} tanpa tanda baca titik di akhir]`;
 
     case 'menimbang':
       return `| Bagian Struktur | Rumusan dalam Draf | Catatan Kritik & Analisis Yuridis | Saran Perbaikan Redaksi |
 | --- | --- | --- | --- |
-| **2. MENIMBANG** | Merujuk pada berkas ${draftFileName} | Layanan AI cloud sedang padat; pastikan huruf a, b, c memuat secara berurutan landasan Filosofis, Sosiologis, dan Yuridis (untuk Perda/Perkada) atau kebutuhan penetapan konkret (untuk SK). | Ulangi tahap ini saat layanan stabil untuk klasifikasi otomatis per huruf. |
+| **2. MENIMBANG** | Merujuk pada berkas ${draftFileName} | Layanan AI cloud sedang padat/gagal; pastikan huruf a, b, c memuat secara berurutan landasan Filosofis, Sosiologis, dan Yuridis (untuk Perda/Perkada) atau kebutuhan penetapan konkret (untuk SK).${techSuffix} | Ulangi tahap ini saat layanan stabil untuk klasifikasi otomatis per huruf. |
 
 > **Usulan Redaksi Final Konsiderans Menimbang:** [Susun ulang berdasarkan landasan Filosofis, Sosiologis, dan Yuridis secara berurutan]`;
 
     case 'mengingat':
       return `| Bagian Struktur | Rumusan dalam Draf | Catatan Kritik & Analisis Yuridis | Saran Perbaikan Redaksi |
 | --- | --- | --- | --- |
-| **3. MENGINGAT** | Merujuk pada berkas ${draftFileName} | Layanan AI cloud sedang padat; validasi urutan hierarki (UUD 1945 -> UU -> PP -> Perpres -> Permen -> Perda) dan pastikan tidak ada UU lama yang sudah dicabut Omnibus Law (mis. UU 36/2009 diganti UU 17/2023). | Susun ulang secara hierarkis dengan mencantumkan LN/TLN lengkap. |
+| **3. MENGINGAT** | Merujuk pada berkas ${draftFileName} | Layanan AI cloud sedang padat/gagal; validasi urutan hierarki (UUD 1945 -> UU -> PP -> Perpres -> Permen -> Perda) dan pastikan tidak ada UU lama yang sudah dicabut Omnibus Law (mis. UU 36/2009 diganti UU 17/2023).${techSuffix} | Susun ulang secara hierarkis dengan mencantumkan LN/TLN lengkap. |
 
 > **Usulan Urutan Final Dasar Hukum Mengingat:** [UUD 1945, UU Pembentukan Daerah, UU 12/2011 jo. UU 13/2022, UU 23/2014 jo. UU 6/2023, UU Sektoral Terbaru]`;
 
     case 'memperhatikan':
       return `| Bagian Struktur | Rumusan dalam Draf | Catatan Kritik & Analisis Yuridis | Saran Perbaikan Redaksi |
 | --- | --- | --- | --- |
-| **4. MEMPERHATIKAN** | Merujuk pada berkas ${draftFileName} | Untuk Perda/Perkada (regeling), diktum Memperhatikan wajib ditiadakan. Untuk SK (beschikking), pastikan hanya memuat naskah dinas/rekomendasi sah (bukan UU/PP). | Sesuaikan dengan jenis instrumen hukum ${label}. |`;
+| **4. MEMPERHATIKAN** | Merujuk pada berkas ${draftFileName} | Untuk Perda/Perkada (regeling), diktum Memperhatikan wajib ditiadakan. Untuk SK (beschikking), pastikan hanya memuat naskah dinas/rekomendasi sah (bukan UU/PP).${techSuffix} | Sesuaikan dengan jenis instrumen hukum ${label}. |`;
 
     case 'batang_tubuh':
       return `| ${legalProductType === 'SK' ? 'Diktum' : 'Pasal / Ayat'} | Rumusan Asli dalam Draf | Tingkat Risiko | Analisis Yuridis & Batu Uji | Rekomendasi Redaksi Baru |
 | --- | --- | --- | --- | --- |
-| **Batang Tubuh (${label})** | Merujuk pada berkas ${draftFileName} | SEDANG | Layanan AI cloud sedang padat sementara. Periksa ulang kepatuhan norma terhadap UU No. 12/2011 jo. UU 13/2022, Permendagri No. 80/2015 jo. 120/2018, dan batasan sanksi sesuai jenis produk hukum. | Ulangi tahap ini beberapa saat lagi untuk audit ${legalProductType === 'SK' ? 'diktum' : 'pasal'} demi ${legalProductType === 'SK' ? 'diktum' : 'pasal'} penuh dari AI. |`;
+| **Batang Tubuh (${label})** | Merujuk pada berkas ${draftFileName} | SEDANG | Layanan AI cloud sedang padat sementara.${techSuffix} Periksa ulang kepatuhan norma terhadap UU No. 12/2011 jo. UU 13/2022, Permendagri No. 80/2015 jo. 120/2018, dan batasan sanksi sesuai jenis produk hukum. | Ulangi tahap ini beberapa saat lagi untuk audit ${legalProductType === 'SK' ? 'diktum' : 'pasal'} demi ${legalProductType === 'SK' ? 'diktum' : 'pasal'} penuh dari AI. |`;
 
     case 'lampiran':
       return `| ${legalProductType === 'SK' ? 'Diktum / Bagian Lampiran' : 'Pasal / Bagian Lampiran'} | Rumusan Asli dalam Draf | Tingkat Risiko | Analisis Yuridis & Batu Uji | Rekomendasi Redaksi Baru |
 | --- | --- | --- | --- | --- |
-| **Lampiran (${label})** | Merujuk pada berkas ${draftFileName} | SEDANG | Layanan AI cloud sedang padat sementara. Verifikasi manual kesesuaian judul/nomor Lampiran dengan ${legalProductType === 'SK' ? 'diktum' : 'pasal'} yang memerintahkannya (Lampiran II UU 12/2011 jo. UU 13/2022), konsistensi nomenklatur jabatan/format tabel/rentang tahun sub-tabel terhadap regulasi pembanding, serta duplikasi placeholder tanda tangan (\`\${ttd_pengirim}\`). | Ulangi tahap Analisa Lampiran beberapa saat lagi untuk audit otomatis penuh dari AI. |`;
+| **Lampiran (${label})** | Merujuk pada berkas ${draftFileName} | SEDANG | Layanan AI cloud sedang padat sementara.${techSuffix} Verifikasi manual kesesuaian judul/nomor Lampiran dengan ${legalProductType === 'SK' ? 'diktum' : 'pasal'} yang memerintahkannya (Lampiran II UU 12/2011 jo. UU 13/2022), konsistensi nomenklatur jabatan/format tabel/rentang tahun sub-tabel terhadap regulasi pembanding, serta duplikasi placeholder tanda tangan (\`\${ttd_pengirim}\`). | Ulangi tahap Analisa Lampiran beberapa saat lagi untuk audit otomatis penuh dari AI. |`;
 
     case 'ringkasan_eksekutif':
     default:
       return `| Indikator Kepatuhan Regulasi | Skor (0–100%) | Catatan Ringkas Penilaian |
 | --- | --- | --- |
-| **1. Kepatuhan Teknik Penyusunan (UU 12/2011 & Permendagri 80/2015)** | 65% | Memerlukan verifikasi ulang karena layanan AI cloud sedang padat. |
+| **1. Kepatuhan Teknik Penyusunan (UU 12/2011 & Permendagri 80/2015)** | 65% | Memerlukan verifikasi ulang karena layanan AI cloud sedang padat.${techSuffix} |
 | **2. Harmonisasi Vertikal (Kesesuaian dengan UU/PP/Permen Terbaru)** | 65% | Perlu pencocokan manual dengan UU/PP terbaru. |
 | **3. Kewenangan & Kelembagaan** | 70% | Pastikan batasan kewenangan Perda/Perkada/SK terjaga. |
 | **4. Kejelasan Rumusan Norma (Asas *Lex Certa*)** | 65% | Periksa potensi multitafsir bahasa hukum. |
 | **SKOR KEPATUHAN TOTAL** | **66%** | **Status: Perlu Revisi Substansial** |
 
 **Temuan Kritis Utama (Red Flags):**
-- Layanan AI cloud mengalami kepadatan saat menyusun ringkasan akhir; jalankan ulang tahap Ringkasan Eksekutif untuk skor berbasis temuan AI penuh.
+- Layanan AI cloud mengalami kendala/kepadatan saat menyusun ringkasan akhir${techSuffix ? ` (${technicalError})` : ''}; jalankan ulang tahap Ringkasan Eksekutif untuk skor berbasis temuan AI penuh.
 
 ===SECTION_V===
 
-Berdasarkan kerangka evaluasi sementara atas **${draftFileName}** (${label}), naskah berstatus **Perlu Revisi Substansial** sembari dilakukan peninjauan lanjutan secara penuh.
+Berdasarkan kerangka evaluasi sementara atas **${draftFileName}** (${label}), naskah berstatus **Perlu Revisi Substansial** sembari dilakukan peninjauan lanjutan secara penuh.${technicalError ? `\n\n> **Detail Teknis Layanan:** ${technicalError}` : ''}
 
 1. Ulangi analisis pada tahap yang mengalami mode cadangan agar seluruh temuan ${legalProductType === 'SK' ? 'diktum demi diktum' : 'pasal demi pasal'}, audit lampiran, dan skor terhitung secara otomatis oleh mesin AI.
 2. Lakukan verifikasi hierarki dasar hukum terhadap UU sektoral terbaru dan Permendagri No. 80/2015 jo. Permendagri No. 120/2018.
@@ -1514,6 +1462,17 @@ app.post('/v1/extract-document-text', async (req: Request, res: Response) => {
  */
 app.post('/v1/analyze-draft-stage', async (req: Request, res: Response) => {
   try {
+    const geminiClient = resolveGeminiClient(req);
+    if (!geminiClient.ai) {
+      return res.status(401).json({
+        success: false,
+        code: MISSING_API_KEY_CODE,
+        message: MISSING_API_KEY_MESSAGE,
+        technicalError: '[Detail Teknis: Error 401 - API Key Gemini kosong di localStorage maupun environment server]',
+      });
+    }
+    const ai = geminiClient.ai;
+
     const {
       stage,
       legalProductType,
@@ -1572,6 +1531,8 @@ app.post('/v1/analyze-draft-stage', async (req: Request, res: Response) => {
     const candidateModels = ['gemini-3.5-flash-lite', 'gemini-helium'];
     let markdownOutput = '';
     let usedModel = 'gemini-3.5-flash-lite';
+    let lastErrorDetail = '';
+    let isFallback = false;
 
     for (let i = 0; i < candidateModels.length; i++) {
       const modelCandidate = candidateModels[i];
@@ -1595,8 +1556,9 @@ app.post('/v1/analyze-draft-stage', async (req: Request, res: Response) => {
           break;
         }
       } catch (genError: any) {
-        const msg = genError?.message || String(genError);
-        console.warn(`[ANALYZER] Model ${modelCandidate} gagal pada tahap "${stage}": ${msg}`);
+        const errInfo = extractGeminiErrorDetails(genError);
+        lastErrorDetail = errInfo.technicalDetail;
+        console.warn(`[ANALYZER] Model ${modelCandidate} gagal pada tahap "${stage}": ${errInfo.technicalDetail}`);
         if (i < candidateModels.length - 1) {
           await new Promise((resolve) => setTimeout(resolve, 700));
         }
@@ -1604,10 +1566,12 @@ app.post('/v1/analyze-draft-stage', async (req: Request, res: Response) => {
     }
 
     if (!markdownOutput) {
+      isFallback = true;
       markdownOutput = generateFallbackStageAnalysis(
         stage as AnalyzerStageId,
         validType,
-        typeof draftFileName === 'string' ? draftFileName : 'Draf_Produk_Hukum'
+        typeof draftFileName === 'string' ? draftFileName : 'Draf_Produk_Hukum',
+        lastErrorDetail
       );
       usedModel = 'statutory-fallback';
     }
@@ -1617,15 +1581,19 @@ app.post('/v1/analyze-draft-stage', async (req: Request, res: Response) => {
       stage,
       legalProductType: validType,
       model: usedModel,
+      isFallback,
+      technicalError: isFallback ? lastErrorDetail || undefined : undefined,
       markdown: markdownOutput,
       summary: markdownOutput.slice(0, 2200),
       completedAt: new Date().toISOString(),
     });
   } catch (error: any) {
+    const errInfo = extractGeminiErrorDetails(error);
     console.error('[BACKEND ERROR /v1/analyze-draft-stage]:', error);
     return res.status(500).json({
       success: false,
-      message: error?.message || 'Terjadi kesalahan server saat menjalankan tahap analisis.',
+      message: `${errInfo.rawMessage} ${errInfo.technicalDetail}`,
+      technicalError: errInfo.technicalDetail,
     });
   }
 });
@@ -1763,6 +1731,19 @@ app.post('/v1/analyze-draft-stream', async (req: Request, res: Response) => {
   };
 
   try {
+    const geminiClient = resolveGeminiClient(req);
+    if (!geminiClient.ai) {
+      sendEvent({
+        type: 'error',
+        code: MISSING_API_KEY_CODE,
+        message: MISSING_API_KEY_MESSAGE,
+        technicalError: '[Detail Teknis: Error 401 - API Key Gemini kosong di localStorage maupun environment server]',
+      });
+      res.end();
+      return;
+    }
+    const ai = geminiClient.ai;
+
     const {
       legalProductType,
       draftFileName,
@@ -1828,6 +1809,7 @@ app.post('/v1/analyze-draft-stream', async (req: Request, res: Response) => {
     const safeInstruction = typeof userInstruction === 'string' ? userInstruction : '';
     const candidateModels = ['gemini-3.5-flash-lite', 'gemini-helium'];
     let usedModel = 'gemini-3.5-flash-lite';
+    let lastErrorDetail = '';
 
     const streamPhase = async (label: string, phasePrompt: string): Promise<string> => {
       for (let i = 0; i < candidateModels.length; i++) {
@@ -1862,8 +1844,9 @@ app.post('/v1/analyze-draft-stream', async (req: Request, res: Response) => {
             return phaseText;
           }
         } catch (err: any) {
-          const msg = err?.message || String(err);
-          console.warn(`[ANALYZER-STREAM] Fase "${label}" gagal pada ${modelCandidate}: ${msg}`);
+          const errInfo = extractGeminiErrorDetails(err);
+          lastErrorDetail = errInfo.technicalDetail;
+          console.warn(`[ANALYZER-STREAM] Fase "${label}" gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`);
           if (i < candidateModels.length - 1 && !clientClosed) {
             await new Promise((resolve) => setTimeout(resolve, 600));
           }
@@ -1934,7 +1917,7 @@ ${effectiveBody.slice(0, 48000)}
     let phase1Text = await streamPhase('tahap_1_5', phase1Prompt);
     if (!phase1Text && !clientClosed) {
       for (const st of ['judul', 'menimbang', 'mengingat', 'memperhatikan', 'batang_tubuh'] as AnalyzerStageId[]) {
-        const fb = `\n[[STAGE:${st}]]\n${generateFallbackStageAnalysis(st, validType, safeFileName)}\n`;
+        const fb = `\n[[STAGE:${st}]]\n${generateFallbackStageAnalysis(st, validType, safeFileName, lastErrorDetail)}\n`;
         sendEvent({ type: 'chunk', text: fb });
         phase1Text += fb;
       }
@@ -1988,9 +1971,10 @@ ${finalLampiranSample.slice(0, 32000)}
 
       phase2Text = await streamPhase('tahap_6_lampiran', lampiranFocusedPrompt);
       if (!phase2Text && !clientClosed) {
-        const fb = generateFallbackStageAnalysis('lampiran', validType, safeFileName);
+        const fb = generateFallbackStageAnalysis('lampiran', validType, safeFileName, lastErrorDetail);
         sendEvent({ type: 'chunk', text: fb });
         phase2Text = fb;
+        usedModel = 'statutory-fallback';
       }
     }
 
@@ -2010,20 +1994,29 @@ ${finalLampiranSample.slice(0, 32000)}
 
       const phase3Text = await streamPhase('tahap_7_ringkasan', execPrompt);
       if (!phase3Text && !clientClosed) {
+        usedModel = 'statutory-fallback';
         sendEvent({
           type: 'chunk',
-          text: generateFallbackStageAnalysis('ringkasan_eksekutif', validType, safeFileName),
+          text: generateFallbackStageAnalysis('ringkasan_eksekutif', validType, safeFileName, lastErrorDetail),
         });
       }
     }
 
-    sendEvent({ type: 'done', model: usedModel, completedAt: new Date().toISOString() });
+    sendEvent({
+      type: 'done',
+      model: usedModel,
+      isFallback: usedModel === 'statutory-fallback',
+      technicalError: usedModel === 'statutory-fallback' ? lastErrorDetail || undefined : undefined,
+      completedAt: new Date().toISOString(),
+    });
     res.end();
   } catch (error: any) {
+    const errInfo = extractGeminiErrorDetails(error);
     console.error('[BACKEND ERROR /v1/analyze-draft-stream]:', error);
     sendEvent({
       type: 'error',
-      message: error?.message || 'Terjadi kesalahan server saat melakukan streaming analisis.',
+      message: `${errInfo.rawMessage} ${errInfo.technicalDetail}`,
+      technicalError: errInfo.technicalDetail,
     });
     if (!res.writableEnded) res.end();
   }
@@ -2219,6 +2212,19 @@ app.post('/v1/legal-opinion-stream', async (req: Request, res: Response) => {
   };
 
   try {
+    const geminiClient = resolveGeminiClient(req);
+    if (!geminiClient.ai) {
+      sendEvent({
+        type: 'error',
+        code: MISSING_API_KEY_CODE,
+        message: MISSING_API_KEY_MESSAGE,
+        technicalError: '[Detail Teknis: Error 401 - API Key Gemini kosong di localStorage maupun environment server]',
+      });
+      res.end();
+      return;
+    }
+    const ai = geminiClient.ai;
+
     const { query, messages, attachments, currentOpinionMarkdown, useWebGrounding, method } =
       req.body || {};
     const activeMethod = normalizeLegalOpinionMethod(method);
@@ -2379,7 +2385,8 @@ INSTRUKSI PENYAJIAN:
       : ['gemini-3.5-flash-lite', 'gemini-helium'];
     let usedModel = candidateModels[0];
     let succeeded = false;
-    let quotaFallbackHit = false;
+    let groundingFallbackReason: 'quota' | 'rejected' | null = null;
+    let lastErrorDetail = '';
     const groundingMap = new Map<string, { title: string; uri: string; domain?: string }>();
 
     const extractDomain = (uri: string): string => {
@@ -2469,25 +2476,29 @@ INSTRUKSI PENYAJIAN:
             break;
           }
         } catch (err: any) {
-          const msg = err?.message || String(err);
-          console.warn(`[LEGAL-OPINION-STREAM] Grounding gagal pada ${modelCandidate}: ${msg.slice(0, 220)}`);
-          if (/429|quota|RESOURCE_EXHAUSTED|rate/i.test(msg)) {
-            quotaFallbackHit = true;
-            break; // Kuota Google Search habis -> langsung beralih ke fallback tanpa tool agar tidak lambat
+          const errInfo = extractGeminiErrorDetails(err);
+          lastErrorDetail = errInfo.technicalDetail;
+          console.warn(`[LEGAL-OPINION-STREAM] Grounding gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`);
+          const { shouldRetryWithoutGrounding, isQuota } = isGroundingOrQuotaError(errInfo);
+          if (shouldRetryWithoutGrounding) {
+            groundingFallbackReason = isQuota ? 'quota' : 'rejected';
+            break; // Kuota / Google Search ditolak -> langsung beralih ke retry tanpa googleSearch
           }
         }
       }
     }
 
-    // Percobaan 2: Mode Tertutup (langsung ke sini tanpa tools) ATAU fallback elegan bila kuota Google Search penuh (429)
+    // Percobaan 2: Mode Tertutup (langsung ke sini tanpa tools) ATAU auto-retry tanpa googleSearch bila ditolak/kuota penuh
     if (!succeeded && !clientClosed) {
-      if (enableWebGrounding && quotaFallbackHit) {
+      if (enableWebGrounding && groundingFallbackReason) {
         sendEvent({
           type: 'grounding',
           mode: 'quota-fallback',
           sources: [],
           notice:
-            'Kuota Google Search Grounding pada API key saat ini sedang penuh; analisis & status regulasi tetap disusun dengan protokol ketat anti-halusinasi berbasis pengetahuan hukum terverifikasi. Mohon cek naskah asli pada peraturan.bpk.go.id / JDIH.',
+            groundingFallbackReason === 'quota'
+              ? `Kuota Google Search Grounding pada API key saat ini sedang penuh; sistem otomatis mengulang analisis tanpa googleSearch dengan protokol anti-halusinasi. ${lastErrorDetail}`
+              : `Verifikasi Web (googleSearch) tidak diizinkan/ditolak pada API key saat ini; sistem otomatis mengulang analisis tanpa googleSearch. ${lastErrorDetail}`,
         });
       }
       const fallbackModels = ['gemini-3.5-flash-lite', 'gemini-helium'];
@@ -2527,13 +2538,15 @@ INSTRUKSI PENYAJIAN:
             break;
           }
         } catch (err: any) {
-          const msg = err?.message || String(err);
-          console.warn(`[LEGAL-OPINION-STREAM] Eksekusi gagal pada ${modelCandidate}: ${msg.slice(0, 220)}`);
+          const errInfo = extractGeminiErrorDetails(err);
+          lastErrorDetail = errInfo.technicalDetail;
+          console.warn(`[LEGAL-OPINION-STREAM] Eksekusi gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`);
         }
       }
     }
 
     if (!succeeded && !clientClosed) {
+      const techSuffix = lastErrorDetail ? `\n\n> **Detail Teknis Layanan:** ${lastErrorDetail}` : '';
       const citationFallbackSection = `### A. Dokumen / Berkas yang Dianalisis
 ${safeAttachments.length > 0 ? safeAttachments.map((a, idx) => `${idx + 1}. ${a.name}`).join('\n') : '- Tidak ada berkas terlampir pada pesan ini.'}
 
@@ -2543,7 +2556,7 @@ ${safeAttachments.length > 0 ? safeAttachments.map((a, idx) => `${idx + 1}. ${a.
       const fallbackBody =
         activeMethod === 'CIRAC'
           ? `## I. RINGKASAN EKSEKUTIF & KESIMPULAN UTAMA (CONCLUSION UPFRONT)
-1. Layanan analisis AI sedang mengalami kepadatan sementara sehingga penarikan kesimpulan yuridis final ditunda untuk mematuhi **Zero-Hallucination Protocol**.
+1. Layanan analisis AI sedang mengalami kepadatan sementara sehingga penarikan kesimpulan yuridis final ditunda untuk mematuhi **Zero-Hallucination Protocol**.${techSuffix}
 2. Silakan kirim ulang permintaan beberapa saat lagi agar sistem menyusun kesimpulan eksekutif dan rekomendasi hukum yang terverifikasi.
 
 ## II. ISU HUKUM & KONTEKS FAKTA RINGKAS (ISSUE & KEY FACTS)
@@ -2553,7 +2566,7 @@ ${safeQuery || 'Perlu klarifikasi dokumen/fakta tambahan karena layanan analisis
 Perlu klarifikasi dokumen/fakta tambahan dan verifikasi pasal spesifik secara langsung setelah layanan pulih.
 
 ## IV. ANALISIS YURIDIS & MITIGASI RISIKO (APPLICATION)
-Analisis yuridis mendalam tidak dapat diselesaikan otomatis pada percobaan ini karena kepadatan layanan AI. Untuk mematuhi **Zero-Hallucination Protocol**, sistem tidak mengisi pasal/yurisprudensi spekulatif.
+Analisis yuridis mendalam tidak dapat diselesaikan otomatis pada percobaan ini karena kendala/kepadatan layanan AI.${lastErrorDetail ? ` ${lastErrorDetail}` : ''} Untuk mematuhi **Zero-Hallucination Protocol**, sistem tidak mengisi pasal/yurisprudensi spekulatif.
 
 ## V. PENEGASAN KESIMPULAN & LANGKAH OPERASIONAL (FINAL CONCLUSION & ACTION PLAN)
 1. Kirim ulang pertanyaan yang sama beberapa saat lagi agar sistem dapat memproses penuh dengan sitasi terverifikasi.
@@ -2569,7 +2582,7 @@ ${safeQuery || 'Perlu perumusan isu hukum setelah koneksi ke mesin analisis kemb
 Perlu klarifikasi dokumen/fakta tambahan dan verifikasi pasal spesifik secara langsung setelah layanan pulih.
 
 ## III. ANALISIS YURIDIS (APPLICATION)
-Analisis yuridis mendalam tidak dapat diselesaikan otomatis pada percobaan ini karena kepadatan layanan AI. Untuk mematuhi **Zero-Hallucination Protocol**, sistem tidak mengisi pasal/yurisprudensi spekulatif.
+Analisis yuridis mendalam tidak dapat diselesaikan otomatis pada percobaan ini karena kendala/kepadatan layanan AI.${lastErrorDetail ? ` ${lastErrorDetail}` : ''} Untuk mematuhi **Zero-Hallucination Protocol**, sistem tidak mengisi pasal/yurisprudensi spekulatif.
 
 ## IV. KESIMPULAN & SARAN (CONCLUSION)
 1. Kirim ulang pertanyaan yang sama beberapa saat lagi agar sistem dapat memproses penuh dengan sitasi terverifikasi.
@@ -2587,7 +2600,7 @@ ${safeQuery || 'Perlu klarifikasi dokumen/fakta tambahan karena layanan analisis
 Perlu klarifikasi dokumen/fakta tambahan dan verifikasi pasal spesifik secara langsung setelah layanan pulih.
 
 ## IV. ANALISIS YURIDIS & KRITIK HUKUM (APPLICATION)
-Analisis yuridis mendalam tidak dapat diselesaikan otomatis pada percobaan ini karena kepadatan layanan AI. Untuk mematuhi **Zero-Hallucination Protocol**, sistem tidak mengisi pasal/yurisprudensi spekulatif.
+Analisis yuridis mendalam tidak dapat diselesaikan otomatis pada percobaan ini karena kendala/kepadatan layanan AI.${lastErrorDetail ? ` ${lastErrorDetail}` : ''} Untuk mematuhi **Zero-Hallucination Protocol**, sistem tidak mengisi pasal/yurisprudensi spekulatif.
 
 ## V. KESIMPULAN & REKOMENDASI TINDAK LANJUT (CONCLUSION)
 1. Kirim ulang pertanyaan yang sama beberapa saat lagi agar sistem dapat memproses penuh dengan sitasi terverifikasi.
@@ -2601,7 +2614,7 @@ Membaca fakta dari input dan ${safeAttachments.length} dokumen lampiran.
 [[STAGE:issues]]
 Mengidentifikasi isu hukum awal dan inventarisasi regulasi (${activeMethod}).
 [[STAGE:analysis]]
-Layanan AI cloud sedang padat; menerapkan mode catatan awal anti-halusinasi.
+Layanan AI cloud mengalami kendala/kepadatan; menerapkan mode catatan awal anti-halusinasi.
 [[STAGE:conclusion]]
 Menyiapkan kerangka Legal Opinion sementara (${activeMethod}) ke Document Editor.
 [[OPINION_DOC]]
@@ -2612,22 +2625,30 @@ Menyiapkan kerangka Legal Opinion sementara (${activeMethod}) ke Document Editor
 | **Tanggal** | ${todayStr} |
 | **Perihal** | Konsultasi Hukum (${safeAttachments.length} lampiran) |
 | **Metode Kajian** | ${methodBlueprint.label} |
-| **Status Verifikasi** | Mode Cadangan — Layanan AI cloud sedang padat |
+| **Status Verifikasi** | Mode Cadangan — Layanan AI cloud sedang padat/kendala |
 
 ${fallbackBody}
 [[CHAT_REPLY]]
-Mohon maaf, layanan analisis AI sedang mengalami kepadatan sementara sehingga sistem menampilkan kerangka Legal Opinion berformat **${activeMethod}** dalam **mode aman anti-halusinasi** tanpa mengarang nomor pasal atau putusan. Silakan kirim ulang pertanyaan Anda beberapa saat lagi untuk mendapatkan analisis lengkap dengan sitasi terverifikasi.`;
+Mohon maaf, layanan analisis AI sedang mengalami kepadatan sementara sehingga sistem menampilkan kerangka Legal Opinion berformat **${activeMethod}** dalam **mode aman anti-halusinasi** tanpa mengarang nomor pasal atau putusan. ${lastErrorDetail ? `\n\n${lastErrorDetail}` : ''}\n\nSilakan periksa detail teknis di atas atau kirim ulang pertanyaan Anda beberapa saat lagi.`;
       sendEvent({ type: 'chunk', text: fallbackText });
       usedModel = 'statutory-fallback';
     }
 
-    sendEvent({ type: 'done', model: usedModel, completedAt: new Date().toISOString() });
+    sendEvent({
+      type: 'done',
+      model: usedModel,
+      isFallback: usedModel === 'statutory-fallback',
+      technicalError: usedModel === 'statutory-fallback' ? lastErrorDetail || undefined : undefined,
+      completedAt: new Date().toISOString(),
+    });
     res.end();
   } catch (error: any) {
+    const errInfo = extractGeminiErrorDetails(error);
     console.error('[BACKEND ERROR /v1/legal-opinion-stream]:', error);
     sendEvent({
       type: 'error',
-      message: error?.message || 'Terjadi kesalahan server saat menyusun Legal Opinion.',
+      message: `${errInfo.rawMessage} ${errInfo.technicalDetail}`,
+      technicalError: errInfo.technicalDetail,
     });
     if (!res.writableEnded) res.end();
   }
@@ -2758,6 +2779,19 @@ app.post('/v1/telaahan-staf-stream', async (req: Request, res: Response) => {
   };
 
   try {
+    const geminiClient = resolveGeminiClient(req);
+    if (!geminiClient.ai) {
+      sendEvent({
+        type: 'error',
+        code: MISSING_API_KEY_CODE,
+        message: MISSING_API_KEY_MESSAGE,
+        technicalError: '[Detail Teknis: Error 401 - API Key Gemini kosong di localStorage maupun environment server]',
+      });
+      res.end();
+      return;
+    }
+    const ai = geminiClient.ai;
+
     const {
       query,
       messages,
@@ -2939,7 +2973,8 @@ INSTRUKSI PENYAJIAN:
       : ['gemini-3.5-flash-lite', 'gemini-helium'];
     let usedModel = candidateModels[0];
     let succeeded = false;
-    let quotaFallbackHit = false;
+    let groundingFallbackReason: 'quota' | 'rejected' | null = null;
+    let lastErrorDetail = '';
     const groundingMap = new Map<string, { title: string; uri: string; domain?: string }>();
 
     const extractDomain = (uri: string): string => {
@@ -3029,12 +3064,14 @@ INSTRUKSI PENYAJIAN:
             break;
           }
         } catch (err: any) {
-          const msg = err?.message || String(err);
+          const errInfo = extractGeminiErrorDetails(err);
+          lastErrorDetail = errInfo.technicalDetail;
           console.warn(
-            `[TELAAHAN-STAF-STREAM] Grounding gagal pada ${modelCandidate}: ${msg.slice(0, 220)}`
+            `[TELAAHAN-STAF-STREAM] Grounding gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`
           );
-          if (/429|quota|RESOURCE_EXHAUSTED|rate/i.test(msg)) {
-            quotaFallbackHit = true;
+          const { shouldRetryWithoutGrounding, isQuota } = isGroundingOrQuotaError(errInfo);
+          if (shouldRetryWithoutGrounding) {
+            groundingFallbackReason = isQuota ? 'quota' : 'rejected';
             break;
           }
         }
@@ -3042,13 +3079,15 @@ INSTRUKSI PENYAJIAN:
     }
 
     if (!succeeded && !clientClosed) {
-      if (enableWebGrounding && quotaFallbackHit) {
+      if (enableWebGrounding && groundingFallbackReason) {
         sendEvent({
           type: 'grounding',
           mode: 'quota-fallback',
           sources: [],
           notice:
-            'Kuota Google Search Grounding pada API key saat ini sedang penuh; naskah Telaahan Staf tetap disusun dengan protokol ketat anti-halusinasi sesuai Permendagri No. 1/2023 & Perbup Badung No. 71/2024. Mohon verifikasi naskah asli regulasi terkait pada JDIH/BPK.',
+            groundingFallbackReason === 'quota'
+              ? `Kuota Google Search Grounding pada API key saat ini sedang penuh; sistem otomatis mengulang penyusunan Telaahan Staf tanpa googleSearch sesuai Permendagri No. 1/2023 & Perbup Badung No. 71/2024. ${lastErrorDetail}`
+              : `Verifikasi Web (googleSearch) tidak diizinkan/ditolak pada API key saat ini; sistem otomatis mengulang penyusunan Telaahan Staf tanpa googleSearch. ${lastErrorDetail}`,
         });
       }
       const fallbackModels = ['gemini-3.5-flash-lite', 'gemini-helium'];
@@ -3088,21 +3127,23 @@ INSTRUKSI PENYAJIAN:
             break;
           }
         } catch (err: any) {
-          const msg = err?.message || String(err);
+          const errInfo = extractGeminiErrorDetails(err);
+          lastErrorDetail = errInfo.technicalDetail;
           console.warn(
-            `[TELAAHAN-STAF-STREAM] Eksekusi gagal pada ${modelCandidate}: ${msg.slice(0, 220)}`
+            `[TELAAHAN-STAF-STREAM] Eksekusi gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`
           );
         }
       }
     }
 
     if (!succeeded && !clientClosed) {
+      const techSuffix = lastErrorDetail ? ` ${lastErrorDetail}` : '';
       const fallbackText = `[[STAGE:inventory]]
 Menginventarisasi fakta awal dari input dan ${safeAttachments.length} berkas lampiran.
 [[STAGE:legal_check]]
 Menyiapkan acuan baku Permendagri No. 1 Tahun 2023 & Perbup Badung No. 71 Tahun 2024.
 [[STAGE:risk_analysis]]
-Layanan AI cloud sedang padat; menerapkan kerangka aman anti-halusinasi.
+Layanan AI cloud sedang padat/kendala; menerapkan kerangka aman anti-halusinasi.
 [[STAGE:drafting]]
 Menyusun kerangka baku Telaahan Staf ke Document Editor.
 [[TELAAHAN_DOC]]
@@ -3131,7 +3172,7 @@ Apabila seluruh dokumen pendukung telah lengkap dan layanan analisis kembali sta
 2. Detail nomor surat masuk, tanggal disposisi, dan nominal anggaran (bila ada): [...].
 
 ## IV. Analisis
-Layanan AI cloud mengalami kepadatan sementara sehingga analisis yuridis, administratif, keuangan, dan mitigasi risiko belum dapat disusun otomatis. Sesuai protokol **Zero-Hallucination**, sistem tidak mengarang nomor pasal maupun regulasi yang belum terverifikasi.
+Layanan AI cloud mengalami kepadatan/kendala sementara sehingga analisis yuridis, administratif, keuangan, dan mitigasi risiko belum dapat disusun otomatis.${techSuffix} Sesuai protokol **Zero-Hallucination**, sistem tidak mengarang nomor pasal maupun regulasi yang belum terverifikasi.
 
 ## V. Kesimpulan
 Naskah ini merupakan kerangka baku sementara sesuai format Permendagri No. 1 Tahun 2023 dan Perbup Badung No. 71 Tahun 2024 [Sumber: Permendagri No. 1 Tahun 2023] [Sumber: Perbup Badung No. 71 Tahun 2024] yang memerlukan pemrosesan ulang.
@@ -3160,18 +3201,26 @@ ${safeAttachments.length > 0 ? safeAttachments.map((a, idx) => `${idx + 1}. ${a.
 1. Permendagri Nomor 1 Tahun 2023 tentang Tata Naskah Dinas di Lingkungan Pemerintah Daerah (*Masih Berlaku — mencabut Permendagri Nomor 54 Tahun 2009*).
 2. Peraturan Bupati Badung Nomor 71 Tahun 2024 tentang Pedoman Tata Naskah Dinas (*Masih Berlaku*).
 [[CHAT_REPLY]]
-Layanan analisis AI sedang mengalami kepadatan sementara sehingga sistem menampilkan kerangka **Telaahan Staf** baku dalam mode aman anti-halusinasi. Mohon kirim ulang permintaan Anda beberapa saat lagi untuk mendapatkan analisis penuh beserta saran operasional bagi pimpinan.`;
+Layanan analisis AI sedang mengalami kepadatan sementara sehingga sistem menampilkan kerangka **Telaahan Staf** baku dalam mode aman anti-halusinasi.${lastErrorDetail ? `\n\n${lastErrorDetail}` : ''}\n\nMohon periksa detail teknis di atas atau kirim ulang permintaan Anda beberapa saat lagi.`;
       sendEvent({ type: 'chunk', text: fallbackText });
       usedModel = 'statutory-fallback';
     }
 
-    sendEvent({ type: 'done', model: usedModel, completedAt: new Date().toISOString() });
+    sendEvent({
+      type: 'done',
+      model: usedModel,
+      isFallback: usedModel === 'statutory-fallback',
+      technicalError: usedModel === 'statutory-fallback' ? lastErrorDetail || undefined : undefined,
+      completedAt: new Date().toISOString(),
+    });
     res.end();
   } catch (error: any) {
+    const errInfo = extractGeminiErrorDetails(error);
     console.error('[BACKEND ERROR /v1/telaahan-staf-stream]:', error);
     sendEvent({
       type: 'error',
-      message: error?.message || 'Terjadi kesalahan server saat menyusun Telaahan Staf.',
+      message: `${errInfo.rawMessage} ${errInfo.technicalDetail}`,
+      technicalError: errInfo.technicalDetail,
     });
     if (!res.writableEnded) res.end();
   }
@@ -3366,10 +3415,17 @@ app.post('/v1/pustaka-regulasi/search', async (req: Request, res: Response) => {
       res.status(400).json({ success: false, message: 'Masukkan nomor, tahun, atau topik regulasi yang ingin dicari.' });
       return;
     }
-    if (!apiKey) {
-      res.status(500).json({ success: false, message: 'GEMINI_API_KEY belum terkonfigurasi di server.' });
+    const geminiClient = resolveGeminiClient(req);
+    if (!geminiClient.ai) {
+      res.status(401).json({
+        success: false,
+        code: MISSING_API_KEY_CODE,
+        message: MISSING_API_KEY_MESSAGE,
+        technicalError: '[Detail Teknis: Error 401 - API Key Gemini kosong di localStorage maupun environment server]',
+      });
       return;
     }
+    const ai = geminiClient.ai;
 
     const todayStr = new Intl.DateTimeFormat('id-ID', {
       day: 'numeric',
@@ -3421,24 +3477,37 @@ Kembalikan HANYA objek JSON terstruktur dengan metadata lengkap, status keberlak
       });
       groundedSources = extractInteractionCitations(interaction);
     } catch (err: any) {
-      const msg = err?.message || String(err);
-      console.warn(`[PUSTAKA-SEARCH] Google Search Grounding gagal: ${msg.slice(0, 220)}`);
+      const errInfo = extractGeminiErrorDetails(err);
+      const { isQuota } = isGroundingOrQuotaError(errInfo);
+      console.warn(`[PUSTAKA-SEARCH] Google Search Grounding gagal: ${errInfo.technicalDetail}`);
       groundingMode = 'quota-fallback';
-      groundingNotice = /429|quota|RESOURCE_EXHAUSTED|rate/i.test(msg)
-        ? 'Kuota Google Search Grounding sedang penuh; metadata disusun dalam mode fallback terverifikasi tanpa pencarian web langsung. Gunakan tautan portal resmi untuk cek naskah asli.'
-        : 'Pencarian web langsung sementara tidak tersedia; metadata disusun dari pengetahuan regulasi terkurasi. Periksa tautan JDIH untuk konfirmasi naskah asli.';
+      groundingNotice = isQuota
+        ? `Kuota Google Search Grounding sedang penuh; sistem otomatis mengulang pencarian tanpa googleSearch. ${errInfo.technicalDetail}`
+        : `Pencarian web langsung (googleSearch) tidak tersedia/ditolak; sistem otomatis mengulang tanpa googleSearch. ${errInfo.technicalDetail}`;
 
-      interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        input: `Identifikasi secara akurat peraturan/putusan berikut: "${query}". Jika ada aspek status terkini yang memerlukan pengecekan portal JDIH, nyatakan secara jujur di catatanStatus.`,
-        system_instruction: systemInstruction,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: PUSTAKA_JSON_SCHEMA,
-        },
-        store: false,
-      });
+      const fallbackModels = ['gemini-helium', 'gemini-3.5-flash-lite'];
+      let lastRetryErr: unknown = err;
+      for (const fallbackModel of fallbackModels) {
+        try {
+          interaction = await ai.interactions.create({
+            model: fallbackModel,
+            input: `Identifikasi secara akurat peraturan/putusan berikut: "${query}". Jika ada aspek status terkini yang memerlukan pengecekan portal JDIH, nyatakan secara jujur di catatanStatus.`,
+            system_instruction: systemInstruction,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: PUSTAKA_JSON_SCHEMA,
+            },
+            store: false,
+          });
+          if (interaction?.output_text) break;
+        } catch (retryErr: any) {
+          lastRetryErr = retryErr;
+        }
+      }
+      if (!interaction?.output_text) {
+        throw lastRetryErr;
+      }
     }
 
     const parsed = parseJsonFromAiText(interaction?.output_text || '');
@@ -3482,10 +3551,12 @@ Kembalikan HANYA objek JSON terstruktur dengan metadata lengkap, status keberlak
       groundedSources,
     });
   } catch (error: any) {
+    const errInfo = extractGeminiErrorDetails(error);
     console.error('[BACKEND ERROR /v1/pustaka-regulasi/search]:', error);
-    res.status(500).json({
+    res.status(errInfo.status && errInfo.status >= 400 && errInfo.status < 600 ? errInfo.status : 500).json({
       success: false,
-      message: error?.message || 'Gagal mencari regulasi pada portal JDIH resmi.',
+      message: `Gagal mencari regulasi pada portal JDIH resmi. ${errInfo.technicalDetail}`,
+      technicalError: errInfo.technicalDetail,
     });
   }
 });
@@ -3504,10 +3575,17 @@ app.post('/v1/pustaka-regulasi/check-status', async (req: Request, res: Response
       res.status(400).json({ success: false, message: 'Identitas regulasi tidak lengkap.' });
       return;
     }
-    if (!apiKey) {
-      res.status(500).json({ success: false, message: 'GEMINI_API_KEY belum terkonfigurasi di server.' });
+    const geminiClient = resolveGeminiClient(req);
+    if (!geminiClient.ai) {
+      res.status(401).json({
+        success: false,
+        code: MISSING_API_KEY_CODE,
+        message: MISSING_API_KEY_MESSAGE,
+        technicalError: '[Detail Teknis: Error 401 - API Key Gemini kosong di localStorage maupun environment server]',
+      });
       return;
     }
+    const ai = geminiClient.ai;
 
     const todayStr = new Intl.DateTimeFormat('id-ID', {
       day: 'numeric',
@@ -3547,33 +3625,46 @@ Apakah terdapat UU/PP/Perpres/Permen/Perda atau Putusan MK/MA yang mengubah atau
       });
       groundedSources = extractInteractionCitations(interaction);
     } catch (err: any) {
-      const msg = err?.message || String(err);
-      console.warn(`[PUSTAKA-CHECK] Grounding gagal: ${msg.slice(0, 220)}`);
+      const errInfo = extractGeminiErrorDetails(err);
+      const { isQuota } = isGroundingOrQuotaError(errInfo);
+      console.warn(`[PUSTAKA-CHECK] Grounding gagal: ${errInfo.technicalDetail}`);
       groundingMode = 'quota-fallback';
-      groundingNotice = /429|quota|RESOURCE_EXHAUSTED|rate/i.test(msg)
-        ? 'Kuota Google Search Grounding sedang penuh; pengecekan status menggunakan basis pengetahuan hukum internal.'
-        : 'Pencarian web langsung sementara tidak tersedia; pengecekan status menggunakan basis pengetahuan hukum internal.';
+      groundingNotice = isQuota
+        ? `Kuota Google Search Grounding sedang penuh; sistem otomatis memeriksa status tanpa googleSearch. ${errInfo.technicalDetail}`
+        : `Pencarian web langsung (googleSearch) tidak tersedia/ditolak; pengecekan status otomatis diulang tanpa googleSearch. ${errInfo.technicalDetail}`;
 
-      interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        input: inputPrompt,
-        system_instruction: systemInstruction,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              status: { type: 'string', enum: ['Berlaku', 'Diubah Sebagian', 'Dicabut'] },
-              catatanStatus: { type: 'string' },
-              sumberPortal: { type: 'string' },
-              tautanResmi: { type: 'string' },
+      const fallbackModels = ['gemini-helium', 'gemini-3.5-flash-lite'];
+      let lastRetryErr: unknown = err;
+      for (const fallbackModel of fallbackModels) {
+        try {
+          interaction = await ai.interactions.create({
+            model: fallbackModel,
+            input: inputPrompt,
+            system_instruction: systemInstruction,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  status: { type: 'string', enum: ['Berlaku', 'Diubah Sebagian', 'Dicabut'] },
+                  catatanStatus: { type: 'string' },
+                  sumberPortal: { type: 'string' },
+                  tautanResmi: { type: 'string' },
+                },
+                required: ['status', 'catatanStatus'],
+              },
             },
-            required: ['status', 'catatanStatus'],
-          },
-        },
-        store: false,
-      });
+            store: false,
+          });
+          if (interaction?.output_text) break;
+        } catch (retryErr: any) {
+          lastRetryErr = retryErr;
+        }
+      }
+      if (!interaction?.output_text) {
+        throw lastRetryErr;
+      }
     }
 
     const parsed = parseJsonFromAiText(interaction?.output_text || '');
@@ -3593,10 +3684,12 @@ Apakah terdapat UU/PP/Perpres/Permen/Perda atau Putusan MK/MA yang mengubah atau
       groundedSources,
     });
   } catch (error: any) {
+    const errInfo = extractGeminiErrorDetails(error);
     console.error('[BACKEND ERROR /v1/pustaka-regulasi/check-status]:', error);
-    res.status(500).json({
+    res.status(errInfo.status && errInfo.status >= 400 && errInfo.status < 600 ? errInfo.status : 500).json({
       success: false,
-      message: error?.message || 'Gagal memeriksa status pembaruan peraturan.',
+      message: `Gagal memeriksa status pembaruan peraturan. ${errInfo.technicalDetail}`,
+      technicalError: errInfo.technicalDetail,
     });
   }
 });
@@ -3615,10 +3708,17 @@ app.post('/v1/pustaka-regulasi/extract-internal', async (req: Request, res: Resp
       res.status(400).json({ success: false, message: 'Berkas regulasi internal tidak ditemukan.' });
       return;
     }
-    if (!apiKey) {
-      res.status(500).json({ success: false, message: 'GEMINI_API_KEY belum terkonfigurasi di server.' });
+    const geminiClient = resolveGeminiClient(req);
+    if (!geminiClient.ai) {
+      res.status(401).json({
+        success: false,
+        code: MISSING_API_KEY_CODE,
+        message: MISSING_API_KEY_MESSAGE,
+        technicalError: '[Detail Teknis: Error 401 - API Key Gemini kosong di localStorage maupun environment server]',
+      });
       return;
     }
+    const ai = geminiClient.ai;
 
     const cleanBase64 = fileBase64.replace(/^data:[^;]+;base64,/, '');
     const buffer = Buffer.from(cleanBase64, 'base64');
@@ -3696,10 +3796,12 @@ DILARANG mengarang nomor, tahun, atau pasal yang tidak tercantum di dalam dokume
       regulation,
     });
   } catch (error: any) {
+    const errInfo = extractGeminiErrorDetails(error);
     console.error('[BACKEND ERROR /v1/pustaka-regulasi/extract-internal]:', error);
-    res.status(500).json({
+    res.status(errInfo.status && errInfo.status >= 400 && errInfo.status < 600 ? errInfo.status : 500).json({
       success: false,
-      message: error?.message || 'Gagal mengekstrak metadata regulasi internal.',
+      message: `Gagal mengekstrak metadata regulasi internal. ${errInfo.technicalDetail}`,
+      technicalError: errInfo.technicalDetail,
     });
   }
 });
@@ -3719,10 +3821,17 @@ app.post('/v1/pustaka-regulasi/discover-domain', async (req: Request, res: Respo
       res.status(400).json({ success: false, message: 'Pilih Bidang Hukum terlebih dahulu.' });
       return;
     }
-    if (!apiKey) {
-      res.status(500).json({ success: false, message: 'GEMINI_API_KEY belum terkonfigurasi di server.' });
+    const geminiClient = resolveGeminiClient(req);
+    if (!geminiClient.ai) {
+      res.status(401).json({
+        success: false,
+        code: MISSING_API_KEY_CODE,
+        message: MISSING_API_KEY_MESSAGE,
+        technicalError: '[Detail Teknis: Error 401 - API Key Gemini kosong di localStorage maupun environment server]',
+      });
       return;
     }
+    const ai = geminiClient.ai;
 
     const todayStr = new Intl.DateTimeFormat('id-ID', {
       day: 'numeric',
@@ -3780,33 +3889,46 @@ Sajikan campuran proporsional antara Undang-Undang induk, PP/Perpres pelaksana, 
       });
       groundedSources = extractInteractionCitations(interaction);
     } catch (err: any) {
-      const msg = err?.message || String(err);
-      console.warn(`[PUSTAKA-DISCOVER-DOMAIN] Google Search Grounding gagal: ${msg.slice(0, 220)}`);
+      const errInfo = extractGeminiErrorDetails(err);
+      const { isQuota } = isGroundingOrQuotaError(errInfo);
+      console.warn(`[PUSTAKA-DISCOVER-DOMAIN] Google Search Grounding gagal: ${errInfo.technicalDetail}`);
       groundingMode = 'quota-fallback';
-      groundingNotice = /429|quota|RESOURCE_EXHAUSTED|rate/i.test(msg)
-        ? 'Kuota Google Search Grounding sedang penuh; kurasi regulasi disusun dari pengetahuan hukum terverifikasi tanpa pencarian web langsung.'
-        : 'Pencarian web langsung sementara tidak tersedia; kurasi regulasi disusun dari basis pengetahuan hukum terverifikasi.';
+      groundingNotice = isQuota
+        ? `Kuota Google Search Grounding sedang penuh; kurasi regulasi otomatis diulang tanpa googleSearch. ${errInfo.technicalDetail}`
+        : `Pencarian web langsung (googleSearch) tidak tersedia/ditolak; kurasi regulasi otomatis diulang tanpa googleSearch. ${errInfo.technicalDetail}`;
 
-      interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        input: `Sebutkan dan uraikan 6 peraturan perundang-undangan utama & terbaru yang berlaku di Indonesia untuk bidang hukum "${bidangHukum}".${existingHint}`,
-        system_instruction: systemInstruction,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              regulations: {
-                type: 'array',
-                items: PUSTAKA_JSON_SCHEMA,
+      const fallbackModels = ['gemini-helium', 'gemini-3.5-flash-lite'];
+      let lastRetryErr: unknown = err;
+      for (const fallbackModel of fallbackModels) {
+        try {
+          interaction = await ai.interactions.create({
+            model: fallbackModel,
+            input: `Sebutkan dan uraikan 6 peraturan perundang-undangan utama & terbaru yang berlaku di Indonesia untuk bidang hukum "${bidangHukum}".${existingHint}`,
+            system_instruction: systemInstruction,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  regulations: {
+                    type: 'array',
+                    items: PUSTAKA_JSON_SCHEMA,
+                  },
+                },
+                required: ['regulations'],
               },
             },
-            required: ['regulations'],
-          },
-        },
-        store: false,
-      });
+            store: false,
+          });
+          if (interaction?.output_text) break;
+        } catch (retryErr: any) {
+          lastRetryErr = retryErr;
+        }
+      }
+      if (!interaction?.output_text) {
+        throw lastRetryErr;
+      }
     }
 
     const parsed = parseJsonFromAiText(interaction?.output_text || '');
@@ -3881,10 +4003,12 @@ Sajikan campuran proporsional antara Undang-Undang induk, PP/Perpres pelaksana, 
       groundingNotice,
     });
   } catch (error: any) {
+    const errInfo = extractGeminiErrorDetails(error);
     console.error('[BACKEND ERROR /v1/pustaka-regulasi/discover-domain]:', error);
-    res.status(500).json({
+    res.status(errInfo.status && errInfo.status >= 400 && errInfo.status < 600 ? errInfo.status : 500).json({
       success: false,
-      message: error?.message || 'Gagal menelusuri regulasi berdasarkan bidang hukum.',
+      message: `Gagal menelusuri regulasi berdasarkan bidang hukum. ${errInfo.technicalDetail}`,
+      technicalError: errInfo.technicalDetail,
     });
   }
 });
@@ -3938,6 +4062,19 @@ app.post('/v1/legal-consultation-stream', async (req: Request, res: Response) =>
   };
 
   try {
+    const geminiClient = resolveGeminiClient(req);
+    if (!geminiClient.ai) {
+      sendEvent({
+        type: 'error',
+        code: MISSING_API_KEY_CODE,
+        message: MISSING_API_KEY_MESSAGE,
+        technicalError: '[Detail Teknis: Error 401 - API Key Gemini kosong di localStorage maupun environment server]',
+      });
+      res.end();
+      return;
+    }
+    const ai = geminiClient.ai;
+
     const { query, messages, attachments, useWebGrounding } = req.body || {};
     const enableWebGrounding = useWebGrounding !== false;
     const safeQuery = typeof query === 'string' ? query.trim() : '';
@@ -4078,7 +4215,8 @@ INGAT: Akhiri jawaban Anda dengan blok pemisah \`---SARAN_LANJUTAN---\` dan 3–
 
     let usedModel = candidateModels[0];
     let succeeded = false;
-    let quotaFallbackHit = false;
+    let groundingFallbackReason: 'quota' | 'rejected' | null = null;
+    let lastErrorDetail = '';
     const groundingMap = new Map<string, { title: string; uri: string; domain?: string }>();
 
     const extractDomain = (uri: string): string => {
@@ -4174,12 +4312,14 @@ INGAT: Akhiri jawaban Anda dengan blok pemisah \`---SARAN_LANJUTAN---\` dan 3–
             break;
           }
         } catch (err: any) {
-          const msg = err?.message || String(err);
+          const errInfo = extractGeminiErrorDetails(err);
+          lastErrorDetail = errInfo.technicalDetail;
           console.warn(
-            `[CONSULTATION-ROOM-STREAM] Grounding error on ${modelCandidate}: ${msg.slice(0, 220)}`
+            `[CONSULTATION-ROOM-STREAM] Grounding error on ${modelCandidate}: ${errInfo.technicalDetail}`
           );
-          if (/429|quota|RESOURCE_EXHAUSTED|rate/i.test(msg)) {
-            quotaFallbackHit = true;
+          const { shouldRetryWithoutGrounding, isQuota } = isGroundingOrQuotaError(errInfo);
+          if (shouldRetryWithoutGrounding) {
+            groundingFallbackReason = isQuota ? 'quota' : 'rejected';
             break;
           }
         }
@@ -4187,13 +4327,15 @@ INGAT: Akhiri jawaban Anda dengan blok pemisah \`---SARAN_LANJUTAN---\` dan 3–
     }
 
     if (!succeeded && !clientClosed) {
-      if (enableWebGrounding && quotaFallbackHit) {
+      if (enableWebGrounding && groundingFallbackReason) {
         sendEvent({
           type: 'grounding',
           mode: 'quota-fallback',
           sources: [],
           notice:
-            'Kuota Google Search Grounding pada API key saat ini sedang penuh; jawaban tetap disusun secara objektif dengan protokol anti-halusinasi. Mohon cek naskah asli regulasi di peraturan.bpk.go.id / JDIH.',
+            groundingFallbackReason === 'quota'
+              ? `Kuota Google Search Grounding pada API key saat ini sedang penuh; sistem otomatis mengulang konsultasi tanpa googleSearch. ${lastErrorDetail}`
+              : `Verifikasi Web (googleSearch) tidak diizinkan/ditolak pada API key saat ini; sistem otomatis mengulang konsultasi tanpa googleSearch. ${lastErrorDetail}`,
         });
       }
 
@@ -4230,8 +4372,10 @@ INGAT: Akhiri jawaban Anda dengan blok pemisah \`---SARAN_LANJUTAN---\` dan 3–
             break;
           }
         } catch (err: any) {
+          const errInfo = extractGeminiErrorDetails(err);
+          lastErrorDetail = errInfo.technicalDetail;
           console.warn(
-            `[CONSULTATION-ROOM-STREAM] Fallback error on ${modelCandidate}: ${(err?.message || String(err)).slice(0, 220)}`
+            `[CONSULTATION-ROOM-STREAM] Fallback error on ${modelCandidate}: ${errInfo.technicalDetail}`
           );
         }
       }
@@ -4240,8 +4384,8 @@ INGAT: Akhiri jawaban Anda dengan blok pemisah \`---SARAN_LANJUTAN---\` dan 3–
     if (!succeeded && !clientClosed) {
       sendEvent({
         type: 'error',
-        message:
-          'Mesin AI sedang mengalami kepadatan atau batas kuota sementara. Silakan coba kirim ulang beberapa saat lagi.',
+        message: `Mesin AI gagal memproses permintaan (Statutory Fallback / layanan analisis AI mengalami kendala sementara). ${lastErrorDetail}`,
+        technicalError: lastErrorDetail,
       });
     } else if (!clientClosed) {
       sendEvent({
@@ -4252,10 +4396,12 @@ INGAT: Akhiri jawaban Anda dengan blok pemisah \`---SARAN_LANJUTAN---\` dan 3–
 
     res.end();
   } catch (error: any) {
+    const errInfo = extractGeminiErrorDetails(error);
     console.error('[BACKEND ERROR /v1/legal-consultation-stream]:', error);
     sendEvent({
       type: 'error',
-      message: error?.message || 'Terjadi kesalahan pada server Legal Consultation Room.',
+      message: `${errInfo.rawMessage} ${errInfo.technicalDetail}`,
+      technicalError: errInfo.technicalDetail,
     });
     res.end();
   }
@@ -4291,6 +4437,17 @@ ATURAN KETAT:
 
 app.post('/v1/devil-advocate-audit', async (req: Request, res: Response) => {
   try {
+    const geminiClient = resolveGeminiClient(req);
+    if (!geminiClient.ai) {
+      return res.status(401).json({
+        success: false,
+        code: MISSING_API_KEY_CODE,
+        message: MISSING_API_KEY_MESSAGE,
+        technicalError: '[Detail Teknis: Error 401 - API Key Gemini kosong di localStorage maupun environment server]',
+      });
+    }
+    const ai = geminiClient.ai;
+
     const { moduleType, documentMarkdown, contextLabel } = req.body || {};
 
     if (!documentMarkdown || typeof documentMarkdown !== 'string' || documentMarkdown.trim().length < 80) {
@@ -4322,7 +4479,8 @@ ${documentMarkdown.slice(0, 55000)}
     const candidateModels = ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
     let critiqueMarkdown = '';
     let usedModel = '';
-    let lastErrorMessage = '';
+    let lastErrorDetail = '';
+    let lastErrorStatus = 503;
 
     for (let i = 0; i < candidateModels.length; i++) {
       const modelCandidate = candidateModels[i];
@@ -4348,8 +4506,10 @@ ${documentMarkdown.slice(0, 55000)}
           break;
         }
       } catch (err: any) {
-        lastErrorMessage = err?.message || String(err);
-        console.warn(`[DEVIL-ADVOCATE] Gagal pada ${modelCandidate}: ${lastErrorMessage.slice(0, 220)}`);
+        const errInfo = extractGeminiErrorDetails(err);
+        lastErrorDetail = errInfo.technicalDetail;
+        if (errInfo.status) lastErrorStatus = errInfo.status;
+        console.warn(`[DEVIL-ADVOCATE] Gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`);
         if (i < candidateModels.length - 1) {
           await new Promise((resolve) => setTimeout(resolve, 500));
         }
@@ -4357,11 +4517,10 @@ ${documentMarkdown.slice(0, 55000)}
     }
 
     if (!critiqueMarkdown) {
-      return res.status(503).json({
+      return res.status(lastErrorStatus >= 400 && lastErrorStatus < 600 ? lastErrorStatus : 503).json({
         success: false,
-        message:
-          lastErrorMessage ||
-          'Mesin AI sedang padat atau mencapai batas kuota sementara. Silakan coba uji kelemahan beberapa saat lagi.',
+        message: `Mesin AI gagal menjalankan uji kelemahan analisis. ${lastErrorDetail}`,
+        technicalError: lastErrorDetail,
       });
     }
 
@@ -4372,10 +4531,12 @@ ${documentMarkdown.slice(0, 55000)}
       completedAt: new Date().toISOString(),
     });
   } catch (error: any) {
+    const errInfo = extractGeminiErrorDetails(error);
     console.error('[BACKEND ERROR /v1/devil-advocate-audit]:', error);
     return res.status(500).json({
       success: false,
-      message: error?.message || 'Terjadi kesalahan server saat menjalankan uji kelemahan analisis.',
+      message: `${errInfo.rawMessage} ${errInfo.technicalDetail}`,
+      technicalError: errInfo.technicalDetail,
     });
   }
 });
@@ -4406,6 +4567,17 @@ ATURAN REVISI WAJIB (ANTI-RUSAK STRUKTUR & ZERO-HALLUCINATION):
 
 app.post('/v1/apply-devil-advocate-corrections', async (req: Request, res: Response) => {
   try {
+    const geminiClient = resolveGeminiClient(req);
+    if (!geminiClient.ai) {
+      return res.status(401).json({
+        success: false,
+        code: MISSING_API_KEY_CODE,
+        message: MISSING_API_KEY_MESSAGE,
+        technicalError: '[Detail Teknis: Error 401 - API Key Gemini kosong di localStorage maupun environment server]',
+      });
+    }
+    const ai = geminiClient.ai;
+
     const { moduleType, documentMarkdown, critiqueMarkdown, contextLabel } = req.body || {};
 
     if (!documentMarkdown || typeof documentMarkdown !== 'string' || documentMarkdown.trim().length < 80) {
@@ -4452,7 +4624,8 @@ ${documentMarkdown.slice(0, 58000)}
     const candidateModels = ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
     let revisedMarkdown = '';
     let usedModel = '';
-    let lastErrorMessage = '';
+    let lastErrorDetail = '';
+    let lastErrorStatus = 503;
 
     for (let i = 0; i < candidateModels.length; i++) {
       const modelCandidate = candidateModels[i];
@@ -4484,8 +4657,10 @@ ${documentMarkdown.slice(0, 58000)}
           break;
         }
       } catch (err: any) {
-        lastErrorMessage = err?.message || String(err);
-        console.warn(`[DEVIL-ADVOCATE-APPLY] Gagal pada ${modelCandidate}: ${lastErrorMessage.slice(0, 220)}`);
+        const errInfo = extractGeminiErrorDetails(err);
+        lastErrorDetail = errInfo.technicalDetail;
+        if (errInfo.status) lastErrorStatus = errInfo.status;
+        console.warn(`[DEVIL-ADVOCATE-APPLY] Gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`);
         if (i < candidateModels.length - 1) {
           await new Promise((resolve) => setTimeout(resolve, 600));
         }
@@ -4493,11 +4668,10 @@ ${documentMarkdown.slice(0, 58000)}
     }
 
     if (!revisedMarkdown) {
-      return res.status(503).json({
+      return res.status(lastErrorStatus >= 400 && lastErrorStatus < 600 ? lastErrorStatus : 503).json({
         success: false,
-        message:
-          lastErrorMessage ||
-          'Mesin AI sedang padat atau gagal menyusun revisi lengkap. Silakan coba kembali beberapa saat lagi.',
+        message: `Mesin AI gagal menerapkan koreksi ke naskah utama. ${lastErrorDetail}`,
+        technicalError: lastErrorDetail,
       });
     }
 
@@ -4508,10 +4682,12 @@ ${documentMarkdown.slice(0, 58000)}
       completedAt: new Date().toISOString(),
     });
   } catch (error: any) {
+    const errInfo = extractGeminiErrorDetails(error);
     console.error('[BACKEND ERROR /v1/apply-devil-advocate-corrections]:', error);
     return res.status(500).json({
       success: false,
-      message: error?.message || 'Terjadi kesalahan server saat menerapkan koreksi ke naskah utama.',
+      message: `${errInfo.rawMessage} ${errInfo.technicalDetail}`,
+      technicalError: errInfo.technicalDetail,
     });
   }
 });
@@ -4556,12 +4732,16 @@ app.post('/v1/analyzer/compare-citations', async (req: Request, res: Response) =
       });
     }
 
-    if (!apiKey) {
-      return res.status(500).json({
+    const geminiClient = resolveGeminiClient(req);
+    if (!geminiClient.ai) {
+      return res.status(401).json({
         success: false,
-        message: 'GEMINI_API_KEY belum terkonfigurasi di server.',
+        code: MISSING_API_KEY_CODE,
+        message: MISSING_API_KEY_MESSAGE,
+        technicalError: '[Detail Teknis: Error 401 - API Key Gemini kosong di localStorage maupun environment server]',
       });
     }
+    const ai = geminiClient.ai;
 
     const todayStr = new Intl.DateTimeFormat('id-ID', {
       day: 'numeric',
@@ -4708,6 +4888,8 @@ Berikan respons HANYA dalam format JSON valid sesuai skema yang ditentukan.`;
     let groundingNotice: string | undefined;
     let groundedSources: Array<{ title: string; uri: string; domain?: string }> = [];
     let usedModel = 'gemini-helium';
+    let lastErrorDetail = '';
+    let lastErrorStatus = 503;
 
     // Percobaan 1: Google Search Grounding (real-time JDIH / BPK)
     const searchModels = ['gemini-helium', 'gemini-4-hydrogen'];
@@ -4733,23 +4915,27 @@ Berikan respons HANYA dalam format JSON valid sesuai skema yang ditentukan.`;
           break;
         }
       } catch (err: any) {
-        const msg = err?.message || String(err);
-        console.warn(`[ANALYZER-CITATIONS] Grounding gagal pada ${modelCandidate}: ${msg.slice(0, 220)}`);
-        if (/429|quota|RESOURCE_EXHAUSTED|rate/i.test(msg)) {
+        const errInfo = extractGeminiErrorDetails(err);
+        lastErrorDetail = errInfo.technicalDetail;
+        if (errInfo.status) lastErrorStatus = errInfo.status;
+        console.warn(`[ANALYZER-CITATIONS] Grounding gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`);
+        const { shouldRetryWithoutGrounding, isQuota } = isGroundingOrQuotaError(errInfo);
+        if (shouldRetryWithoutGrounding) {
           groundingMode = 'quota-fallback';
-          groundingNotice =
-            'Kuota pencarian web langsung sedang penuh; perbandingan sitasi menggunakan basis pengetahuan hukum internal. Mohon verifikasi tautan resmi di peraturan.bpk.go.id / JDIH.';
+          groundingNotice = isQuota
+            ? `Kuota pencarian web langsung sedang penuh; sistem otomatis mengulang perbandingan sitasi tanpa googleSearch. ${errInfo.technicalDetail}`
+            : `Pencarian web langsung (googleSearch) tidak diizinkan/ditolak; perbandingan sitasi otomatis diulang tanpa googleSearch. ${errInfo.technicalDetail}`;
           break;
         }
       }
     }
 
-    // Percobaan 2: Structured JSON tanpa search tool (fallback transparan)
+    // Percobaan 2: Structured JSON tanpa search tool (auto-retry tanpa googleSearch)
     if (!parsed) {
       if (groundingMode !== 'quota-fallback') {
         groundingMode = 'quota-fallback';
         groundingNotice =
-          'Pencarian web langsung sementara tidak tersedia; perbandingan sitasi menggunakan basis pengetahuan hukum internal. Mohon verifikasi tautan resmi di peraturan.bpk.go.id / JDIH.';
+          `Pencarian web langsung sementara tidak tersedia; perbandingan sitasi diulang tanpa googleSearch menggunakan basis pengetahuan hukum internal. ${lastErrorDetail}`.trim();
       }
       const fallbackModels = ['gemini-helium', 'gemini-3.5-flash-lite'];
       for (let i = 0; i < fallbackModels.length; i++) {
@@ -4777,17 +4963,21 @@ Berikan respons HANYA dalam format JSON valid sesuai skema yang ditentukan.`;
             break;
           }
         } catch (err: any) {
+          const errInfo = extractGeminiErrorDetails(err);
+          lastErrorDetail = errInfo.technicalDetail;
+          if (errInfo.status) lastErrorStatus = errInfo.status;
           console.warn(
-            `[ANALYZER-CITATIONS] Fallback gagal pada ${modelCandidate}: ${(err?.message || String(err)).slice(0, 220)}`
+            `[ANALYZER-CITATIONS] Fallback gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`
           );
         }
       }
     }
 
     if (!parsed || !Array.isArray(parsed.rows)) {
-      return res.status(503).json({
+      return res.status(lastErrorStatus >= 400 && lastErrorStatus < 600 ? lastErrorStatus : 503).json({
         success: false,
-        message: 'Mesin AI sedang padat atau gagal menyusun perbandingan sitasi. Silakan coba kembali.',
+        message: `Mesin AI gagal menyusun perbandingan sitasi. ${lastErrorDetail}`,
+        technicalError: lastErrorDetail,
       });
     }
 
@@ -4925,10 +5115,12 @@ Berikan respons HANYA dalam format JSON valid sesuai skema yang ditentukan.`;
       checkedAt: new Date().toISOString(),
     });
   } catch (error: any) {
+    const errInfo = extractGeminiErrorDetails(error);
     console.error('[BACKEND ERROR /v1/analyzer/compare-citations]:', error);
     return res.status(500).json({
       success: false,
-      message: error?.message || 'Terjadi kesalahan server saat membandingkan sitasi regulasi.',
+      message: `${errInfo.rawMessage} ${errInfo.technicalDetail}`,
+      technicalError: errInfo.technicalDetail,
     });
   }
 });
@@ -4943,6 +5135,17 @@ Berikan respons HANYA dalam format JSON valid sesuai skema yang ditentukan.`;
  */
 app.post('/v1/executive-brief/generate', async (req: Request, res: Response) => {
   try {
+    const geminiClient = resolveGeminiClient(req);
+    if (!geminiClient.ai) {
+      return res.status(401).json({
+        success: false,
+        code: MISSING_API_KEY_CODE,
+        message: MISSING_API_KEY_MESSAGE,
+        technicalError: '[Detail Teknis: Error 401 - API Key Gemini kosong di localStorage maupun environment server]',
+      });
+    }
+    const ai = geminiClient.ai;
+
     const {
       moduleType,
       documentMarkdown,
@@ -5098,6 +5301,8 @@ Keluarkan HANYA objek JSON valid sesuai skema.`;
 
     let parsed: any = null;
     let usedModel = 'gemini-helium';
+    let lastErrorDetail = '';
+    let lastErrorStatus = 503;
     const candidateModels = ['gemini-helium', 'gemini-3.5-flash-lite'];
 
     for (const modelName of candidateModels) {
@@ -5124,16 +5329,20 @@ Keluarkan HANYA objek JSON valid sesuai skema.`;
           break;
         }
       } catch (err: any) {
+        const errInfo = extractGeminiErrorDetails(err);
+        lastErrorDetail = errInfo.technicalDetail;
+        if (errInfo.status) lastErrorStatus = errInfo.status;
         console.warn(
-          `[EXECUTIVE-BRIEF] Gagal pada ${modelName}: ${(err?.message || String(err)).slice(0, 200)}`
+          `[EXECUTIVE-BRIEF] Gagal pada ${modelName}: ${errInfo.technicalDetail}`
         );
       }
     }
 
     if (!parsed) {
-      return res.status(503).json({
+      return res.status(lastErrorStatus >= 400 && lastErrorStatus < 600 ? lastErrorStatus : 503).json({
         success: false,
-        message: 'Layanan AI sementara padat saat menyusun Ringkasan Eksekutif.',
+        message: `Layanan AI sementara padat saat menyusun Ringkasan Eksekutif. ${lastErrorDetail}`,
+        technicalError: lastErrorDetail,
       });
     }
 
@@ -5224,10 +5433,12 @@ Keluarkan HANYA objek JSON valid sesuai skema.`;
       brief,
     });
   } catch (error: any) {
+    const errInfo = extractGeminiErrorDetails(error);
     console.error('[BACKEND ERROR /v1/executive-brief/generate]:', error);
     return res.status(500).json({
       success: false,
-      message: error?.message || 'Terjadi kesalahan server saat menyusun Ringkasan Eksekutif.',
+      message: `${errInfo.rawMessage} ${errInfo.technicalDetail}`,
+      technicalError: errInfo.technicalDetail,
     });
   }
 });
@@ -5240,6 +5451,7 @@ app.get('/api/health', (req: Request, res: Response) => {
     status: 'ok',
     system: 'ADHI LEXIA',
     model: 'gemini-3.5-flash-lite',
+    hasServerApiKey: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
     uptime: process.uptime(),
   });
 });

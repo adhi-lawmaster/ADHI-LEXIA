@@ -5,6 +5,7 @@ import {
   LegalOpinionStageItem,
   LegalOpinionStreamRequest,
 } from '../types';
+import { ApiRequestError, getGeminiRequestHeaders } from './apiKeyService';
 
 export interface LegalOpinionMethodOption {
   id: LegalOpinionMethod;
@@ -172,8 +173,13 @@ export interface LegalOpinionStreamCallbacks {
     groundedSources: GroundedSourceItem[];
     groundingMode: 'google-search' | 'quota-fallback' | 'closed-mode';
     groundingNotice?: string;
+    isFallback?: boolean;
+    technicalError?: string;
   }) => void;
-  onError?: (message: string) => void;
+  onError?: (
+    message: string,
+    meta?: { code?: string; technicalError?: string }
+  ) => void;
 }
 
 /**
@@ -187,20 +193,28 @@ export async function streamLegalOpinionConsultation(
 ): Promise<void> {
   const response = await fetch('/v1/legal-opinion-stream', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getGeminiRequestHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
     signal,
   });
 
   if (!response.ok || !response.body) {
     let errText = `Server mengembalikan status ${response.status}.`;
+    let errCode: string | undefined;
+    let technicalError = `[Detail Teknis: Error ${response.status} - ${response.statusText || 'Request failed'}]`;
     try {
       const json = await response.json();
       if (json?.message) errText = json.message;
+      if (json?.code) errCode = json.code;
+      if (json?.technicalError) technicalError = json.technicalError;
     } catch {
       // Abaikan bila bukan JSON
     }
-    throw new Error(errText);
+    throw new ApiRequestError(errText, {
+      status: response.status,
+      code: errCode,
+      technicalError,
+    });
   }
 
   const reader = response.body.getReader();
@@ -216,6 +230,8 @@ export async function streamLegalOpinionConsultation(
   let groundingMode: 'google-search' | 'quota-fallback' | 'closed-mode' =
     payload.useWebGrounding === false ? 'closed-mode' : 'google-search';
   let groundingNotice: string | undefined;
+  let isFallback = false;
+  let technicalError: string | undefined;
 
   const processAccumulated = () => {
     const matches: Array<{ index: number; end: number; tag: string; stageId?: LegalOpinionStageId }> = [];
@@ -314,9 +330,20 @@ export async function streamLegalOpinionConsultation(
           rawStream += evt.text;
           processAccumulated();
         } else if (evt.type === 'error') {
-          callbacks.onError?.(evt.message || 'Terjadi kesalahan saat memproses konsultasi.');
+          if (typeof evt.technicalError === 'string') {
+            technicalError = evt.technicalError;
+          }
+          callbacks.onError?.(
+            evt.message || 'Terjadi kesalahan saat memproses konsultasi.',
+            {
+              code: evt.code,
+              technicalError: evt.technicalError,
+            }
+          );
         } else if (evt.type === 'done') {
           if (evt.model) usedModel = evt.model;
+          if (typeof evt.isFallback === 'boolean') isFallback = evt.isFallback;
+          if (typeof evt.technicalError === 'string') technicalError = evt.technicalError;
           processAccumulated();
         }
       } catch {
@@ -341,5 +368,7 @@ export async function streamLegalOpinionConsultation(
     groundedSources: Array.from(groundedSourcesMap.values()),
     groundingMode,
     groundingNotice,
+    isFallback,
+    technicalError,
   });
 }

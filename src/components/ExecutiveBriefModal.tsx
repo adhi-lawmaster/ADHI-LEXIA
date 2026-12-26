@@ -22,6 +22,11 @@ import type {
 } from '../types';
 import { generateExecutiveBrief } from '../services/executiveBriefService';
 import {
+  ensureApiKeyBeforeAnalysis,
+  extractTechnicalDetailFromError,
+} from '../services/apiKeyService';
+import { TechnicalErrorBox } from './TechnicalErrorBox';
+import {
   exportExecutiveBriefToDocx,
   exportExecutiveBriefToPdf,
 } from '../utils/documentExporter';
@@ -109,14 +114,24 @@ export const ExecutiveBriefModal: React.FC<ExecutiveBriefModalProps> = ({
   const [isExporting, setIsExporting] = useState<'pdf' | 'docx' | null>(null);
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorTechDetail, setErrorTechDetail] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [recipientDraft, setRecipientDraft] = useState<string>(
     'Yth. Kepala Daerah / Pimpinan Instansi'
   );
 
   const loadBrief = async (recipientOverride?: string) => {
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      setErrorMsg(keyCheck.message);
+      setErrorTechDetail(keyCheck.technicalDetail);
+      setBrief(null);
+      return;
+    }
+
     setIsLoading(true);
     setErrorMsg(null);
+    setErrorTechDetail(null);
     setSuccessMsg(null);
     try {
       const generated = await generateExecutiveBrief({
@@ -132,6 +147,7 @@ export const ExecutiveBriefModal: React.FC<ExecutiveBriefModalProps> = ({
     } catch (err: any) {
       if (err?.name === 'AbortError') return;
       setErrorMsg(err?.message || 'Gagal menyusun Ringkasan Eksekutif satu halaman.');
+      setErrorTechDetail(extractTechnicalDetailFromError(err));
     } finally {
       setIsLoading(false);
     }
@@ -332,9 +348,12 @@ export const ExecutiveBriefModal: React.FC<ExecutiveBriefModalProps> = ({
         {(errorMsg || successMsg || brief?.sourceNotice) && (
           <div className="px-4 sm:px-5 pt-3 space-y-2">
             {errorMsg && (
-              <div className="rounded-xl border border-rose-300 bg-rose-50 text-rose-900 px-3.5 py-2.5 text-sm flex items-center gap-2">
-                <ShieldAlert className="w-4 h-4 shrink-0" />
-                <span>{errorMsg}</span>
+              <div className="rounded-xl border border-rose-300 bg-rose-50 text-rose-900 px-3.5 py-2.5 text-sm">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  <span>{errorMsg}</span>
+                </div>
+                <TechnicalErrorBox technicalError={errorTechDetail} message={errorMsg} />
               </div>
             )}
             {successMsg && (
@@ -344,9 +363,15 @@ export const ExecutiveBriefModal: React.FC<ExecutiveBriefModalProps> = ({
               </div>
             )}
             {brief?.sourceNotice && (
-              <div className="rounded-xl border border-amber-300 bg-amber-50 text-amber-900 px-3.5 py-2.5 text-[13px] flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>{brief.sourceNotice}</span>
+              <div className="rounded-xl border border-amber-300 bg-amber-50 text-amber-900 px-3.5 py-2.5 text-[13px]">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{brief.sourceNotice}</span>
+                </div>
+                <TechnicalErrorBox
+                  technicalError={brief.technicalError}
+                  message={brief.sourceNotice}
+                />
               </div>
             )}
           </div>

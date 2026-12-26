@@ -43,6 +43,11 @@ import {
 import { AnalyzerProgressTracker } from './AnalyzerProgressTracker';
 import { AnalyzerDocumentEditor } from './AnalyzerDocumentEditor';
 import { CitationComparisonPanel } from './CitationComparisonPanel';
+import { TechnicalErrorBox } from '../TechnicalErrorBox';
+import {
+  ensureApiKeyBeforeAnalysis,
+  extractTechnicalDetailFromError,
+} from '../../services/apiKeyService';
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.docx', '.txt'];
 
@@ -86,6 +91,11 @@ export const LegislativeDraftAnalyzer: React.FC<LegislativeDraftAnalyzerProps> =
   const [stages, setStages] = useState<AnalyzerStageItem[]>(makeFreshStages);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorTechDetail, setErrorTechDetail] = useState<string | null>(null);
+  const [fallbackDiag, setFallbackDiag] = useState<{
+    isFallback: boolean;
+    technicalError?: string;
+  } | null>(null);
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
 
   const [originalAiMarkdown, setOriginalAiMarkdown] = useState<string>('');
@@ -313,6 +323,12 @@ export const LegislativeDraftAnalyzer: React.FC<LegislativeDraftAnalyzerProps> =
       if (resp.model) {
         setLastModelUsed(resp.model);
       }
+      if (resp.isFallback || resp.model === 'statutory-fallback') {
+        setFallbackDiag({
+          isFallback: true,
+          technicalError: resp.technicalError,
+        });
+      }
 
       if (resp.summary) {
         summariesRef.current = [
@@ -362,6 +378,7 @@ export const LegislativeDraftAnalyzer: React.FC<LegislativeDraftAnalyzerProps> =
       setErrorMsg(
         `Tahap "${stageId}" mengalami kendala: ${err?.message || 'Terjadi kesalahan server.'}`
       );
+      setErrorTechDetail(extractTechnicalDetailFromError(err));
       return failedSnapshot;
     }
   };
@@ -369,6 +386,14 @@ export const LegislativeDraftAnalyzer: React.FC<LegislativeDraftAnalyzerProps> =
   const handleStartAnalysis = async () => {
     if (!draftFile?.extractedText) {
       setErrorMsg('Unggah Draf Utama terlebih dahulu sebelum memulai analisis.');
+      setErrorTechDetail(null);
+      return;
+    }
+
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      setErrorMsg(keyCheck.message);
+      setErrorTechDetail(keyCheck.technicalDetail);
       return;
     }
 
@@ -379,6 +404,8 @@ export const LegislativeDraftAnalyzer: React.FC<LegislativeDraftAnalyzerProps> =
     streamBufferRef.current = '';
     summariesRef.current = [];
     setErrorMsg(null);
+    setErrorTechDetail(null);
+    setFallbackDiag(null);
     setInfoNotice(null);
     setIsAnalyzing(true);
     setIsDirty(false);
@@ -488,19 +515,28 @@ export const LegislativeDraftAnalyzer: React.FC<LegislativeDraftAnalyzerProps> =
             streamBufferRef.current += chunkText;
             syncFromStreamBuffer(false);
           },
-          onDone: (model) => {
+          onDone: (model, _completedAt, meta) => {
             currentModel = model;
             setLastModelUsed(model);
             syncFromStreamBuffer(true);
             setCitationAutoNonce((n) => n + 1);
+            if (meta?.isFallback || model === 'statutory-fallback') {
+              setFallbackDiag({
+                isFallback: true,
+                technicalError: meta?.technicalError,
+              });
+            }
             setInfoNotice(
-              parsedDoc.hasLampiran
+              meta?.isFallback || model === 'statutory-fallback'
+                ? 'Analisis selesai melalui Statutory Fallback (layanan AI utama mengalami kendala sementara).'
+                : parsedDoc.hasLampiran
                 ? `Analisis streaming 7 tahap selesai (termasuk Tahap 6 Analisa Lampiran ~${parsedDoc.estimatedLampiranPages} hal.).`
                 : 'Analisis streaming 7 tahap selesai (termasuk verifikasi ketiadaan Lampiran pada Tahap 6).'
             );
           },
-          onError: (msg) => {
+          onError: (msg, meta) => {
             setErrorMsg(`Streaming analisis mengalami kendala: ${msg}`);
+            setErrorTechDetail(meta?.technicalError || extractTechnicalDetailFromError(msg));
             setStages((prev) =>
               prev.map((s) =>
                 s.status === 'analyzing'
@@ -523,6 +559,7 @@ export const LegislativeDraftAnalyzer: React.FC<LegislativeDraftAnalyzerProps> =
         );
       } else {
         setErrorMsg(err?.message || 'Gagal menjalankan streaming analisis yuridis.');
+        setErrorTechDetail(extractTechnicalDetailFromError(err));
         setStages((prev) =>
           prev.map((s) =>
             s.status === 'analyzing'
@@ -546,7 +583,16 @@ export const LegislativeDraftAnalyzer: React.FC<LegislativeDraftAnalyzerProps> =
 
   const handleRetryStage = async (stageId: AnalyzerStageId) => {
     if (!draftFile?.extractedText || isAnalyzing) return;
+
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      setErrorMsg(keyCheck.message);
+      setErrorTechDetail(keyCheck.technicalDetail);
+      return;
+    }
+
     setErrorMsg(null);
+    setErrorTechDetail(null);
     setIsAnalyzing(true);
 
     const activeRefs = referenceFiles
@@ -696,19 +742,25 @@ export const LegislativeDraftAnalyzer: React.FC<LegislativeDraftAnalyzerProps> =
       {/* Inline Feedback Banners */}
       {errorMsg && (
         <div
-          className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+          className={`p-3.5 rounded-xl border text-xs flex items-start justify-between gap-3 ${
             isLight
               ? 'bg-red-50 border-red-300 text-red-900'
               : 'bg-rose-950/50 border-rose-500/40 text-rose-200'
           }`}
         >
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errorMsg}</span>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+            <TechnicalErrorBox technicalError={errorTechDetail} message={errorMsg} />
           </div>
           <button
             type="button"
-            onClick={() => setErrorMsg(null)}
+            onClick={() => {
+              setErrorMsg(null);
+              setErrorTechDetail(null);
+            }}
             className="font-bold underline cursor-pointer shrink-0"
           >
             Tutup
@@ -716,7 +768,34 @@ export const LegislativeDraftAnalyzer: React.FC<LegislativeDraftAnalyzerProps> =
         </div>
       )}
 
-      {infoNotice && !errorMsg && (
+      {(fallbackDiag?.isFallback || lastModelUsed === 'statutory-fallback') && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs flex items-start justify-between gap-3 ${
+            isLight
+              ? 'bg-amber-50 border-amber-300 text-amber-950'
+              : 'bg-amber-950/40 border-amber-500/40 text-amber-200'
+          }`}
+        >
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2 font-semibold">
+              <ShieldAlert className="w-4 h-4 shrink-0 text-amber-500" />
+              <span>
+                Statutory Fallback Aktif — layanan analisis AI mengalami kepadatan/kendala sementara sehingga hasil audit disusun dengan mode cadangan lokal.
+              </span>
+            </div>
+            <TechnicalErrorBox technicalError={fallbackDiag?.technicalError} />
+          </div>
+          <button
+            type="button"
+            onClick={() => setFallbackDiag(null)}
+            className="font-bold underline cursor-pointer shrink-0"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
+
+      {infoNotice && !errorMsg && !fallbackDiag?.isFallback && (
         <div
           className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
             isLight

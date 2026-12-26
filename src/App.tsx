@@ -32,6 +32,12 @@ import {
   buildRegulationReferenceText,
   sanitizeReferenceFileName,
 } from './services/pustakaRegulasiService';
+import {
+  OPEN_API_MANUAL_EVENT,
+  ensureApiKeyBeforeAnalysis,
+  extractTechnicalDetailFromError,
+} from './services/apiKeyService';
+import { TechnicalErrorBox } from './components/TechnicalErrorBox';
 import { SAMPLE_LEGAL_PROMPTS } from './data/sampleLegalPrompts';
 import { ShieldCheck, Info, Scale, CheckCircle2, FileText } from 'lucide-react';
 import { BENCHMARK_BADUNG_LEGAL_BUNDLE } from './data/benchmarkLegalBundle';
@@ -56,6 +62,7 @@ export default function App() {
   );
   const [isCodeManualOpen, setIsCodeManualOpen] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorTechDetail, setErrorTechDetail] = useState<string | null>(null);
   const [currentModel, setCurrentModel] = useState<string>('ADHI LEXIA Engine (Standar Emas JDIH)');
   const [analyzerBridge, setAnalyzerBridge] = useState<PustakaBridgePayload | null>(null);
   const [opinionBridge, setOpinionBridge] = useState<PustakaBridgePayload | null>(null);
@@ -142,12 +149,31 @@ export default function App() {
     }
   }, []);
 
+  // Dengarkan event global untuk membuka modal Manual Integrasi API dari tombol diagnostik error
+  useEffect(() => {
+    const handleOpenApiManual = () => {
+      setIsCodeManualOpen(true);
+    };
+    window.addEventListener(OPEN_API_MANUAL_EVENT, handleOpenApiManual);
+    return () => {
+      window.removeEventListener(OPEN_API_MANUAL_EVENT, handleOpenApiManual);
+    };
+  }, []);
+
   // Handler eksekusi perancangan hukum
   const handleGenerateDraft = async () => {
     if (!command.trim()) return;
 
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      setErrorMsg(keyCheck.message);
+      setErrorTechDetail(keyCheck.technicalDetail);
+      return;
+    }
+
     setIsLoading(true);
     setErrorMsg(null);
+    setErrorTechDetail(null);
     
     const steps = [
       'Menyiapkan payload perintah & berkas referensi dual-track...',
@@ -195,7 +221,10 @@ export default function App() {
       if (response.model) {
         setCurrentModel(response.model);
       }
-      const parsed = parseLegalBundle(response.markdown, response.model);
+      const parsed = parseLegalBundle(response.markdown, response.model, {
+        isFallback: response.isFallback,
+        technicalError: response.technicalError,
+      });
       setLegalBundle(parsed);
 
       // Scroll halus ke workspace dokumen
@@ -208,6 +237,7 @@ export default function App() {
     } catch (err: any) {
       console.error('Error saat proses legal drafting:', err);
       setErrorMsg(err.message || 'Terjadi kesalahan jaringan atau server saat memproses perancangan hukum.');
+      setErrorTechDetail(extractTechnicalDetailFromError(err));
     } finally {
       clearInterval(intervalId);
       setIsLoading(false);
@@ -367,19 +397,25 @@ export default function App() {
         {/* Error Notification if any */}
         {errorMsg && (
           <div
-            className={`p-4 rounded-xl border text-xs flex items-center justify-between gap-3 transition-colors duration-200 ${
+            className={`p-4 rounded-xl border text-xs flex items-start justify-between gap-3 transition-colors duration-200 ${
               isLight
                 ? 'bg-red-50 border-red-300 text-red-900'
                 : 'bg-red-950/60 border-red-500/50 text-red-200'
             }`}
           >
-            <div className="flex items-center gap-2">
-              <Info className={`w-4 h-4 shrink-0 ${isLight ? 'text-red-600' : 'text-red-400'}`} />
-              <span>{errorMsg}</span>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <Info className={`w-4 h-4 shrink-0 ${isLight ? 'text-red-600' : 'text-red-400'}`} />
+                <span>{errorMsg}</span>
+              </div>
+              <TechnicalErrorBox technicalError={errorTechDetail} message={errorMsg} />
             </div>
             <button
-              onClick={() => setErrorMsg(null)}
-              className={`font-bold underline cursor-pointer ${
+              onClick={() => {
+                setErrorMsg(null);
+                setErrorTechDetail(null);
+              }}
+              className={`font-bold underline cursor-pointer shrink-0 ${
                 isLight ? 'text-red-700 hover:text-red-950' : 'text-red-300 hover:text-white'
               }`}
             >

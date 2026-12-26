@@ -17,6 +17,10 @@ import {
 } from '../../services/telaahanStafService';
 import { TelaahanStafChatPanel } from './TelaahanStafChatPanel';
 import { TelaahanStafDocumentEditor } from './TelaahanStafDocumentEditor';
+import {
+  ensureApiKeyBeforeAnalysis,
+  extractTechnicalDetailFromError,
+} from '../../services/apiKeyService';
 
 function formatClock(): string {
   return new Intl.DateTimeFormat('id-ID', {
@@ -74,6 +78,7 @@ export const TelaahanStafWorkspace: React.FC<TelaahanStafWorkspaceProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [mobileTab, setMobileTab] = useState<'chat' | 'doc'>('chat');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorTechDetail, setErrorTechDetail] = useState<string | null>(null);
   const [docGroundedSources, setDocGroundedSources] = useState<GroundedSourceItem[]>([]);
   const [docGroundingMode, setDocGroundingMode] = useState<
     'google-search' | 'quota-fallback' | 'closed-mode' | undefined
@@ -284,7 +289,15 @@ export const TelaahanStafWorkspace: React.FC<TelaahanStafWorkspaceProps> = ({
 
     if ((!textToSend && readyAttachments.length === 0) || (isStreaming && !forceRestart)) return;
 
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      setErrorMsg(keyCheck.message);
+      setErrorTechDetail(keyCheck.technicalDetail);
+      return;
+    }
+
     setErrorMsg(null);
+    setErrorTechDetail(null);
     if (overrideText === undefined) {
       setInputValue('');
     }
@@ -420,6 +433,8 @@ export const TelaahanStafWorkspace: React.FC<TelaahanStafWorkspaceProps> = ({
             groundedSources,
             groundingMode,
             groundingNotice,
+            isFallback,
+            technicalError,
           }) => {
             if (hasDocumentUpdate && finalDoc) {
               setDocumentMarkdown(finalDoc);
@@ -428,6 +443,9 @@ export const TelaahanStafWorkspace: React.FC<TelaahanStafWorkspaceProps> = ({
               setDocGroundedSources(groundedSources);
               setDocGroundingMode(groundingMode);
               setDocGroundingNotice(groundingNotice);
+            }
+            if ((isFallback || model === 'statutory-fallback') && technicalError) {
+              setErrorTechDetail(technicalError);
             }
             setMessages((prev) =>
               prev.map((m) =>
@@ -451,8 +469,9 @@ export const TelaahanStafWorkspace: React.FC<TelaahanStafWorkspaceProps> = ({
               )
             );
           },
-          onError: (msg) => {
+          onError: (msg, meta) => {
             setErrorMsg(msg);
+            setErrorTechDetail(meta?.technicalError || extractTechnicalDetailFromError(msg));
           },
         },
         controller.signal
@@ -461,6 +480,7 @@ export const TelaahanStafWorkspace: React.FC<TelaahanStafWorkspaceProps> = ({
       if (err?.name === 'AbortError') return;
       const errText = err?.message || 'Gagal terhubung ke layanan Telaahan Staf.';
       setErrorMsg(errText);
+      setErrorTechDetail(extractTechnicalDetailFromError(err));
       setMessages((prev) =>
         prev.map((m) =>
           m.id === aiMsgId
@@ -560,7 +580,11 @@ export const TelaahanStafWorkspace: React.FC<TelaahanStafWorkspaceProps> = ({
             onToggleWebGrounding={() => setUseWebGrounding((prev) => !prev)}
             onViewDocument={() => setMobileTab('doc')}
             errorMsg={errorMsg}
-            onDismissError={() => setErrorMsg(null)}
+            errorTechDetail={errorTechDetail}
+            onDismissError={() => {
+              setErrorMsg(null);
+              setErrorTechDetail(null);
+            }}
           />
         </div>
 

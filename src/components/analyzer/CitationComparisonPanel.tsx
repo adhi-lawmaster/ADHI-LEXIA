@@ -32,6 +32,11 @@ import {
   compareDraftCitations,
   extractLocalCitationCandidates,
 } from '../../services/draftAnalyzerService';
+import {
+  ensureApiKeyBeforeAnalysis,
+  extractTechnicalDetailFromError,
+} from '../../services/apiKeyService';
+import { TechnicalErrorBox } from '../TechnicalErrorBox';
 
 type StatusFilter = 'Semua' | 'Perlu Pembaruan' | CitationComparisonStatus;
 
@@ -155,6 +160,7 @@ export const CitationComparisonPanel: React.FC<CitationComparisonPanelProps> = (
   const [result, setResult] = useState<CitationComparisonResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorTechDetail, setErrorTechDetail] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('Semua');
   const [tierFilter, setTierFilter] = useState<CitationHierarchyTier | 'Semua'>('Semua');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -198,6 +204,14 @@ export const CitationComparisonPanel: React.FC<CitationComparisonPanelProps> = (
   const runComparison = async () => {
     if (!hasUsableDraft) {
       setErrorMsg('Unggah Draf Utama terlebih dahulu agar sitasi peraturan dapat dibandingkan.');
+      setErrorTechDetail(null);
+      return;
+    }
+
+    const keyCheck = await ensureApiKeyBeforeAnalysis();
+    if (!keyCheck.ok) {
+      setErrorMsg(keyCheck.message);
+      setErrorTechDetail(keyCheck.technicalDetail);
       return;
     }
 
@@ -207,6 +221,7 @@ export const CitationComparisonPanel: React.FC<CitationComparisonPanelProps> = (
 
     setIsLoading(true);
     setErrorMsg(null);
+    setErrorTechDetail(null);
     setInsertedNotice(false);
 
     try {
@@ -234,6 +249,7 @@ export const CitationComparisonPanel: React.FC<CitationComparisonPanelProps> = (
       setErrorMsg(
         err?.message || 'Gagal menjalankan perbandingan sitasi regulasi sektoral pusat.'
       );
+      setErrorTechDetail(extractTechnicalDetailFromError(err));
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
@@ -532,21 +548,24 @@ export const CitationComparisonPanel: React.FC<CitationComparisonPanelProps> = (
         {/* Error Banner */}
         {errorMsg && (
           <div
-            className={`rounded-xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            className={`rounded-xl border px-4 py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
               isLight
                 ? 'bg-rose-50 border-rose-300 text-rose-900'
                 : 'bg-rose-950/50 border-rose-500/40 text-rose-200'
             }`}
           >
-            <div className="flex items-start gap-2.5 text-sm leading-relaxed">
-              <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-start gap-2.5 text-sm leading-relaxed">
+                <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5" />
+                <span>{errorMsg}</span>
+              </div>
+              <TechnicalErrorBox technicalError={errorTechDetail} message={errorMsg} />
             </div>
             <button
               type="button"
               onClick={runComparison}
               disabled={!hasUsableDraft || isLoading}
-              className={`self-start sm:self-auto px-3 py-1.5 rounded-lg border text-sm font-medium shrink-0 cursor-pointer ${
+              className={`self-start px-3 py-1.5 rounded-lg border text-sm font-medium shrink-0 cursor-pointer ${
                 isLight
                   ? 'bg-white border-rose-300 text-rose-800 hover:bg-rose-100'
                   : 'bg-rose-900/50 border-rose-500/50 text-rose-100 hover:bg-rose-900'
@@ -567,7 +586,13 @@ export const CitationComparisonPanel: React.FC<CitationComparisonPanelProps> = (
             }`}
           >
             <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
-            <span>{result.groundingNotice}</span>
+            <div className="flex-1 min-w-0">
+              <span>{result.groundingNotice}</span>
+              <TechnicalErrorBox
+                technicalError={result.technicalError}
+                message={result.groundingNotice}
+              />
+            </div>
           </div>
         )}
 
