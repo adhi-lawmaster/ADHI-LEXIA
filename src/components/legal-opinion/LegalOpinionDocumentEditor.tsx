@@ -696,6 +696,10 @@ export const LegalOpinionDocumentEditor: React.FC<LegalOpinionDocumentEditorProp
                     ? isLight
                       ? 'bg-amber-50 text-amber-900 border-amber-300'
                       : 'bg-amber-950/60 text-amber-300 border-amber-500/40'
+                    : groundingMode === 'quota-fallback'
+                    ? isLight
+                      ? 'bg-slate-100 text-slate-700 border-slate-300'
+                      : 'bg-slate-800/80 text-slate-300 border-slate-600/60'
                     : isLight
                     ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
                     : 'bg-emerald-950/60 text-emerald-300 border-emerald-500/40'
@@ -705,6 +709,11 @@ export const LegalOpinionDocumentEditor: React.FC<LegalOpinionDocumentEditorProp
                   <>
                     <Lock className="w-2.5 h-2.5" />
                     Mode: Tertutup / Dokumen Internal
+                  </>
+                ) : groundingMode === 'quota-fallback' ? (
+                  <>
+                    <BookMarked className="w-2.5 h-2.5" />
+                    Mode Terkurasi (Offline JDIH)
                   </>
                 ) : (
                   <>
@@ -1062,23 +1071,12 @@ export const LegalOpinionDocumentEditor: React.FC<LegalOpinionDocumentEditorProp
                     </div>
                   )}
 
-                  {(groundingMode === 'quota-fallback' || groundingMode === 'closed-mode') &&
-                    groundingNotice && (
-                      <div
-                        className={`mt-5 rounded-xl border px-3.5 py-2.5 text-[11px] flex items-start gap-2 ${
-                          groundingMode === 'closed-mode'
-                            ? 'bg-slate-100 border-slate-300 text-[#0F172A]'
-                            : 'bg-amber-50 border-amber-300 text-amber-950'
-                        }`}
-                      >
-                        {groundingMode === 'closed-mode' ? (
-                          <Lock className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
-                        ) : (
-                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
-                        )}
-                        <span className="leading-relaxed">{groundingNotice}</span>
-                      </div>
-                    )}
+                  {groundingMode === 'closed-mode' && groundingNotice && (
+                    <div className="mt-5 rounded-xl border px-3.5 py-2.5 text-[11px] flex items-start gap-2 bg-slate-100 border-slate-300 text-[#0F172A]">
+                      <Lock className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                      <span className="leading-relaxed">{groundingNotice}</span>
+                    </div>
+                  )}
 
                   {isDevilAdvocateRunning && (
                     <div

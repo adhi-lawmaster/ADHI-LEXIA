@@ -42,6 +42,10 @@ const MISSING_API_KEY_CODE = 'MISSING_API_KEY';
 const MISSING_API_KEY_MESSAGE =
   'API Key Gemini belum ditemukan di "Manual Integrasi API" (localStorage) maupun environment server (GEMINI_API_KEY / VITE_GEMINI_API_KEY). Silakan buka menu "Manual Integrasi API" dan masukkan API Key Gemini Anda sebelum memulai analisis.';
 
+const STAGE_RATE_LIMIT_DELAY_MS = 2500;
+const RETRY_RATE_LIMIT_DELAY_MS = 2000;
+const delayMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 function resolveGeminiClient(req: Request): {
   ai: GoogleGenAI | null;
   apiKey: string;
@@ -879,7 +883,7 @@ ${statutorySection}
 
         // Jika masih ada kandidat model berikutnya, beri jeda singkat sebelum mencoba
         if (i < candidateModels.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 800));
+          await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
         }
       }
     }
@@ -1560,7 +1564,7 @@ app.post('/v1/analyze-draft-stage', async (req: Request, res: Response) => {
         lastErrorDetail = errInfo.technicalDetail;
         console.warn(`[ANALYZER] Model ${modelCandidate} gagal pada tahap "${stage}": ${errInfo.technicalDetail}`);
         if (i < candidateModels.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 700));
+          await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
         }
       }
     }
@@ -1848,7 +1852,7 @@ app.post('/v1/analyze-draft-stream', async (req: Request, res: Response) => {
           lastErrorDetail = errInfo.technicalDetail;
           console.warn(`[ANALYZER-STREAM] Fase "${label}" gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`);
           if (i < candidateModels.length - 1 && !clientClosed) {
-            await new Promise((resolve) => setTimeout(resolve, 600));
+            await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
           }
         }
       }
@@ -1925,6 +1929,10 @@ ${effectiveBody.slice(0, 48000)}
     }
 
     // FASE 2: Tahap 6 Khusus — Analisa LAMPIRAN Mendalam (Lapis A Struktural + Lapis B Rinci per Butir/Matriks)
+    // Beri jeda 2.5 detik antar-tahap untuk melindungi akun Free Tier dari limit RPM
+    if (!clientClosed) {
+      await delayMs(STAGE_RATE_LIMIT_DELAY_MS);
+    }
     let phase2Text = '';
     if (!clientClosed) {
       sendEvent({ type: 'chunk', text: '\n[[STAGE:lampiran]]\n' });
@@ -1979,6 +1987,10 @@ ${finalLampiranSample.slice(0, 32000)}
     }
 
     // FASE 3: Tahap 7 Khusus — Ringkasan Eksekutif (Bagian I) & Penutup (Bagian V) berbasis temuan nyata Tahap 1–6
+    // Beri jeda 2.5 detik antar-tahap untuk melindungi akun Free Tier dari limit RPM
+    if (!clientClosed) {
+      await delayMs(STAGE_RATE_LIMIT_DELAY_MS);
+    }
     if (!clientClosed) {
       sendEvent({ type: 'chunk', text: '\n[[STAGE:ringkasan_eksekutif]]\n' });
       const combinedSummaries = `[TEMUAN TAHAP 1-5]:\n${phase1Text.slice(0, 9000)}\n\n[TEMUAN TAHAP 6 LAMPIRAN]:\n${phase2Text.slice(0, 6000)}`;
@@ -2491,15 +2503,7 @@ INSTRUKSI PENYAJIAN:
     // Percobaan 2: Mode Tertutup (langsung ke sini tanpa tools) ATAU auto-retry tanpa googleSearch bila ditolak/kuota penuh
     if (!succeeded && !clientClosed) {
       if (enableWebGrounding && groundingFallbackReason) {
-        sendEvent({
-          type: 'grounding',
-          mode: 'quota-fallback',
-          sources: [],
-          notice:
-            groundingFallbackReason === 'quota'
-              ? `Kuota Google Search Grounding pada API key saat ini sedang penuh; sistem otomatis mengulang analisis tanpa googleSearch dengan protokol anti-halusinasi. ${lastErrorDetail}`
-              : `Verifikasi Web (googleSearch) tidak diizinkan/ditolak pada API key saat ini; sistem otomatis mengulang analisis tanpa googleSearch. ${lastErrorDetail}`,
-        });
+        await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
       }
       const fallbackModels = ['gemini-3.5-flash-lite', 'gemini-helium'];
       for (let i = 0; i < fallbackModels.length; i++) {
@@ -2535,12 +2539,22 @@ INSTRUKSI PENYAJIAN:
           if (streamedChars > 0) {
             usedModel = modelCandidate;
             succeeded = true;
+            if (enableWebGrounding && groundingFallbackReason) {
+              sendEvent({
+                type: 'grounding',
+                mode: 'quota-fallback',
+                sources: [],
+              });
+            }
             break;
           }
         } catch (err: any) {
           const errInfo = extractGeminiErrorDetails(err);
           lastErrorDetail = errInfo.technicalDetail;
           console.warn(`[LEGAL-OPINION-STREAM] Eksekusi gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`);
+          if (i < fallbackModels.length - 1 && !clientClosed) {
+            await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
+          }
         }
       }
     }
@@ -3080,15 +3094,7 @@ INSTRUKSI PENYAJIAN:
 
     if (!succeeded && !clientClosed) {
       if (enableWebGrounding && groundingFallbackReason) {
-        sendEvent({
-          type: 'grounding',
-          mode: 'quota-fallback',
-          sources: [],
-          notice:
-            groundingFallbackReason === 'quota'
-              ? `Kuota Google Search Grounding pada API key saat ini sedang penuh; sistem otomatis mengulang penyusunan Telaahan Staf tanpa googleSearch sesuai Permendagri No. 1/2023 & Perbup Badung No. 71/2024. ${lastErrorDetail}`
-              : `Verifikasi Web (googleSearch) tidak diizinkan/ditolak pada API key saat ini; sistem otomatis mengulang penyusunan Telaahan Staf tanpa googleSearch. ${lastErrorDetail}`,
-        });
+        await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
       }
       const fallbackModels = ['gemini-3.5-flash-lite', 'gemini-helium'];
       for (let i = 0; i < fallbackModels.length; i++) {
@@ -3124,6 +3130,13 @@ INSTRUKSI PENYAJIAN:
           if (streamedChars > 0) {
             usedModel = modelCandidate;
             succeeded = true;
+            if (enableWebGrounding && groundingFallbackReason) {
+              sendEvent({
+                type: 'grounding',
+                mode: 'quota-fallback',
+                sources: [],
+              });
+            }
             break;
           }
         } catch (err: any) {
@@ -3132,6 +3145,9 @@ INSTRUKSI PENYAJIAN:
           console.warn(
             `[TELAAHAN-STAF-STREAM] Eksekusi gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`
           );
+          if (i < fallbackModels.length - 1 && !clientClosed) {
+            await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
+          }
         }
       }
     }
@@ -3478,13 +3494,11 @@ Kembalikan HANYA objek JSON terstruktur dengan metadata lengkap, status keberlak
       groundedSources = extractInteractionCitations(interaction);
     } catch (err: any) {
       const errInfo = extractGeminiErrorDetails(err);
-      const { isQuota } = isGroundingOrQuotaError(errInfo);
       console.warn(`[PUSTAKA-SEARCH] Google Search Grounding gagal: ${errInfo.technicalDetail}`);
       groundingMode = 'quota-fallback';
-      groundingNotice = isQuota
-        ? `Kuota Google Search Grounding sedang penuh; sistem otomatis mengulang pencarian tanpa googleSearch. ${errInfo.technicalDetail}`
-        : `Pencarian web langsung (googleSearch) tidak tersedia/ditolak; sistem otomatis mengulang tanpa googleSearch. ${errInfo.technicalDetail}`;
+      groundingNotice = undefined;
 
+      await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
       const fallbackModels = ['gemini-helium', 'gemini-3.5-flash-lite'];
       let lastRetryErr: unknown = err;
       for (const fallbackModel of fallbackModels) {
@@ -3626,13 +3640,11 @@ Apakah terdapat UU/PP/Perpres/Permen/Perda atau Putusan MK/MA yang mengubah atau
       groundedSources = extractInteractionCitations(interaction);
     } catch (err: any) {
       const errInfo = extractGeminiErrorDetails(err);
-      const { isQuota } = isGroundingOrQuotaError(errInfo);
       console.warn(`[PUSTAKA-CHECK] Grounding gagal: ${errInfo.technicalDetail}`);
       groundingMode = 'quota-fallback';
-      groundingNotice = isQuota
-        ? `Kuota Google Search Grounding sedang penuh; sistem otomatis memeriksa status tanpa googleSearch. ${errInfo.technicalDetail}`
-        : `Pencarian web langsung (googleSearch) tidak tersedia/ditolak; pengecekan status otomatis diulang tanpa googleSearch. ${errInfo.technicalDetail}`;
+      groundingNotice = undefined;
 
+      await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
       const fallbackModels = ['gemini-helium', 'gemini-3.5-flash-lite'];
       let lastRetryErr: unknown = err;
       for (const fallbackModel of fallbackModels) {
@@ -3890,13 +3902,11 @@ Sajikan campuran proporsional antara Undang-Undang induk, PP/Perpres pelaksana, 
       groundedSources = extractInteractionCitations(interaction);
     } catch (err: any) {
       const errInfo = extractGeminiErrorDetails(err);
-      const { isQuota } = isGroundingOrQuotaError(errInfo);
       console.warn(`[PUSTAKA-DISCOVER-DOMAIN] Google Search Grounding gagal: ${errInfo.technicalDetail}`);
       groundingMode = 'quota-fallback';
-      groundingNotice = isQuota
-        ? `Kuota Google Search Grounding sedang penuh; kurasi regulasi otomatis diulang tanpa googleSearch. ${errInfo.technicalDetail}`
-        : `Pencarian web langsung (googleSearch) tidak tersedia/ditolak; kurasi regulasi otomatis diulang tanpa googleSearch. ${errInfo.technicalDetail}`;
+      groundingNotice = undefined;
 
+      await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
       const fallbackModels = ['gemini-helium', 'gemini-3.5-flash-lite'];
       let lastRetryErr: unknown = err;
       for (const fallbackModel of fallbackModels) {
@@ -4328,15 +4338,7 @@ INGAT: Akhiri jawaban Anda dengan blok pemisah \`---SARAN_LANJUTAN---\` dan 3–
 
     if (!succeeded && !clientClosed) {
       if (enableWebGrounding && groundingFallbackReason) {
-        sendEvent({
-          type: 'grounding',
-          mode: 'quota-fallback',
-          sources: [],
-          notice:
-            groundingFallbackReason === 'quota'
-              ? `Kuota Google Search Grounding pada API key saat ini sedang penuh; sistem otomatis mengulang konsultasi tanpa googleSearch. ${lastErrorDetail}`
-              : `Verifikasi Web (googleSearch) tidak diizinkan/ditolak pada API key saat ini; sistem otomatis mengulang konsultasi tanpa googleSearch. ${lastErrorDetail}`,
-        });
+        await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
       }
 
       const fallbackModels = ['gemini-3.5-flash-lite', 'gemini-helium'];
@@ -4369,6 +4371,13 @@ INGAT: Akhiri jawaban Anda dengan blok pemisah \`---SARAN_LANJUTAN---\` dan 3–
           if (streamedChars > 0) {
             usedModel = modelCandidate;
             succeeded = true;
+            if (enableWebGrounding && groundingFallbackReason) {
+              sendEvent({
+                type: 'grounding',
+                mode: 'quota-fallback',
+                sources: [],
+              });
+            }
             break;
           }
         } catch (err: any) {
@@ -4377,6 +4386,9 @@ INGAT: Akhiri jawaban Anda dengan blok pemisah \`---SARAN_LANJUTAN---\` dan 3–
           console.warn(
             `[CONSULTATION-ROOM-STREAM] Fallback error on ${modelCandidate}: ${errInfo.technicalDetail}`
           );
+          if (i < fallbackModels.length - 1 && !clientClosed) {
+            await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
+          }
         }
       }
     }
@@ -4511,7 +4523,7 @@ ${documentMarkdown.slice(0, 55000)}
         if (errInfo.status) lastErrorStatus = errInfo.status;
         console.warn(`[DEVIL-ADVOCATE] Gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`);
         if (i < candidateModels.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 500));
+          await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
         }
       }
     }
@@ -4662,7 +4674,7 @@ ${documentMarkdown.slice(0, 58000)}
         if (errInfo.status) lastErrorStatus = errInfo.status;
         console.warn(`[DEVIL-ADVOCATE-APPLY] Gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`);
         if (i < candidateModels.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 600));
+          await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
         }
       }
     }
@@ -4919,12 +4931,10 @@ Berikan respons HANYA dalam format JSON valid sesuai skema yang ditentukan.`;
         lastErrorDetail = errInfo.technicalDetail;
         if (errInfo.status) lastErrorStatus = errInfo.status;
         console.warn(`[ANALYZER-CITATIONS] Grounding gagal pada ${modelCandidate}: ${errInfo.technicalDetail}`);
-        const { shouldRetryWithoutGrounding, isQuota } = isGroundingOrQuotaError(errInfo);
+        const { shouldRetryWithoutGrounding } = isGroundingOrQuotaError(errInfo);
         if (shouldRetryWithoutGrounding) {
           groundingMode = 'quota-fallback';
-          groundingNotice = isQuota
-            ? `Kuota pencarian web langsung sedang penuh; sistem otomatis mengulang perbandingan sitasi tanpa googleSearch. ${errInfo.technicalDetail}`
-            : `Pencarian web langsung (googleSearch) tidak diizinkan/ditolak; perbandingan sitasi otomatis diulang tanpa googleSearch. ${errInfo.technicalDetail}`;
+          groundingNotice = undefined;
           break;
         }
       }
@@ -4934,9 +4944,9 @@ Berikan respons HANYA dalam format JSON valid sesuai skema yang ditentukan.`;
     if (!parsed) {
       if (groundingMode !== 'quota-fallback') {
         groundingMode = 'quota-fallback';
-        groundingNotice =
-          `Pencarian web langsung sementara tidak tersedia; perbandingan sitasi diulang tanpa googleSearch menggunakan basis pengetahuan hukum internal. ${lastErrorDetail}`.trim();
+        groundingNotice = undefined;
       }
+      await delayMs(RETRY_RATE_LIMIT_DELAY_MS);
       const fallbackModels = ['gemini-helium', 'gemini-3.5-flash-lite'];
       for (let i = 0; i < fallbackModels.length; i++) {
         const modelCandidate = fallbackModels[i];

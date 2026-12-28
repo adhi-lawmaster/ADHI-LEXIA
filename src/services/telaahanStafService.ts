@@ -38,7 +38,7 @@ export const TELAAHAN_STAF_STAGE_TEMPLATES: Array<{
   },
 ];
 
-export function createInitialTelaahanStafStages(useWebGrounding = true): TelaahanStafStageItem[] {
+export function createInitialTelaahanStafStages(useWebGrounding = false): TelaahanStafStageItem[] {
   return TELAAHAN_STAF_STAGE_TEMPLATES.map((t) => ({
     ...t,
     title:

@@ -95,7 +95,7 @@ export const LegalConsultationRoomWorkspace: React.FC<LegalConsultationRoomWorks
   const [inputValue, setInputValue] = useState('');
   const [attachments, setAttachments] = useState<LegalOpinionAttachment[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
-  const [useWebGrounding, setUseWebGrounding] = useState(true);
+  const [useWebGrounding, setUseWebGrounding] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorTechDetail, setErrorTechDetail] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -966,6 +966,17 @@ export const LegalConsultationRoomWorkspace: React.FC<LegalConsultationRoomWorks
                         <span className="opacity-80">{msg.modelUsed}</span>
                       </>
                     )}
+                    {!isUser && msg.groundingMode === 'quota-fallback' && !msg.isStreaming && (
+                      <span
+                        className={`ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
+                          isLight
+                            ? 'bg-slate-100 text-slate-700 border-slate-300'
+                            : 'bg-slate-800/80 text-slate-300 border-slate-600/60'
+                        }`}
+                      >
+                        Mode Terkurasi (Offline JDIH)
+                      </span>
+                    )}
                   </div>
 
                   {isUser ? (
@@ -1181,29 +1192,19 @@ export const LegalConsultationRoomWorkspace: React.FC<LegalConsultationRoomWorks
                           </div>
                         )}
 
-                        {/* Grounding Mode Notice */}
-                        {(msg.groundingMode === 'quota-fallback' ||
-                          msg.groundingMode === 'closed-mode') &&
-                          msg.groundingNotice && (
-                            <div
-                              className={`mt-3 px-2.5 py-1.5 rounded-lg border text-[10.5px] flex items-start gap-1.5 ${
-                                msg.groundingMode === 'closed-mode'
-                                  ? isLight
-                                    ? 'bg-slate-100 border-slate-300 text-slate-800'
-                                    : 'bg-slate-900 border-amber-500/40 text-amber-200'
-                                  : isLight
-                                  ? 'bg-amber-50 border-amber-200 text-amber-900'
-                                  : 'bg-amber-950/40 border-amber-500/35 text-amber-200'
-                              }`}
-                            >
-                              {msg.groundingMode === 'closed-mode' ? (
-                                <Lock className="w-3 h-3 mt-0.5 shrink-0 text-amber-500" />
-                              ) : (
-                                <AlertTriangle className="w-3 h-3 mt-0.5 shrink-0" />
-                              )}
-                              <span className="leading-snug">{msg.groundingNotice}</span>
-                            </div>
-                          )}
+                        {/* Grounding Mode Notice (hanya untuk Mode Tertutup manual; quota-fallback otomatis disenyapkan) */}
+                        {msg.groundingMode === 'closed-mode' && msg.groundingNotice && (
+                          <div
+                            className={`mt-3 px-2.5 py-1.5 rounded-lg border text-[10.5px] flex items-start gap-1.5 ${
+                              isLight
+                                ? 'bg-slate-100 border-slate-300 text-slate-800'
+                                : 'bg-slate-900 border-amber-500/40 text-amber-200'
+                            }`}
+                          >
+                            <Lock className="w-3 h-3 mt-0.5 shrink-0 text-amber-500" />
+                            <span className="leading-snug">{msg.groundingNotice}</span>
+                          </div>
+                        )}
 
                         {/* Cross-Module Action Bar (Copy & Forward to Official Documents) */}
                         {!msg.isStreaming && msg.content.trim().length > 0 && (

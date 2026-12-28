@@ -74,7 +74,7 @@ export const LEGAL_OPINION_STAGE_TEMPLATES: Array<{
   },
 ];
 
-export function createInitialLegalOpinionStages(useWebGrounding = true): LegalOpinionStageItem[] {
+export function createInitialLegalOpinionStages(useWebGrounding = false): LegalOpinionStageItem[] {
   return LEGAL_OPINION_STAGE_TEMPLATES.map((t) => ({
     ...t,
     title:

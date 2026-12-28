@@ -613,6 +613,10 @@ export const TelaahanStafDocumentEditor: React.FC<TelaahanStafDocumentEditorProp
                       ? isLight
                         ? 'text-amber-800'
                         : 'text-amber-300'
+                      : groundingMode === 'quota-fallback'
+                      ? isLight
+                        ? 'px-2 py-0.5 rounded-full border text-[10px] bg-slate-100 text-slate-700 border-slate-300'
+                        : 'px-2 py-0.5 rounded-full border text-[10px] bg-slate-800/80 text-slate-300 border-slate-600/60'
                       : isLight
                       ? 'text-emerald-800'
                       : 'text-emerald-300'
@@ -622,6 +626,11 @@ export const TelaahanStafDocumentEditor: React.FC<TelaahanStafDocumentEditorProp
                     <>
                       <Lock className="w-3 h-3" />
                       Mode Tertutup
+                    </>
+                  ) : groundingMode === 'quota-fallback' ? (
+                    <>
+                      <BookMarked className="w-3 h-3" />
+                      Mode Terkurasi (Offline JDIH)
                     </>
                   ) : (
                     <>
@@ -1021,23 +1030,12 @@ export const TelaahanStafDocumentEditor: React.FC<TelaahanStafDocumentEditorProp
                     </div>
                   )}
 
-                  {(groundingMode === 'quota-fallback' || groundingMode === 'closed-mode') &&
-                    groundingNotice && (
-                      <div
-                        className={`mt-4 rounded-xl border px-3.5 py-2.5 text-[11px] font-sans flex items-start gap-2 ${
-                          groundingMode === 'closed-mode'
-                            ? 'bg-slate-100 border-slate-300 text-[#0F172A]'
-                            : 'bg-amber-50 border-amber-300 text-amber-950'
-                        }`}
-                      >
-                        {groundingMode === 'closed-mode' ? (
-                          <Lock className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
-                        ) : (
-                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
-                        )}
-                        <span className="leading-relaxed">{groundingNotice}</span>
-                      </div>
-                    )}
+                  {groundingMode === 'closed-mode' && groundingNotice && (
+                    <div className="mt-4 rounded-xl border px-3.5 py-2.5 text-[11px] font-sans flex items-start gap-2 bg-slate-100 border-slate-300 text-[#0F172A]">
+                      <Lock className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                      <span className="leading-relaxed">{groundingNotice}</span>
+                    </div>
+                  )}
                 </article>
               ) : (
                 <div className="py-12 text-center space-y-3 font-sans">

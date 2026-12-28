@@ -76,7 +76,7 @@ export const LegalOpinionWorkspace: React.FC<LegalOpinionWorkspaceProps> = ({
     'google-search' | 'quota-fallback' | 'closed-mode' | undefined
   >(undefined);
   const [docGroundingNotice, setDocGroundingNotice] = useState<string | undefined>(undefined);
-  const [useWebGrounding, setUseWebGrounding] = useState(true);
+  const [useWebGrounding, setUseWebGrounding] = useState(false);
   const [selectedMethod, setSelectedMethod] = useState<LegalOpinionMethod>('FIRAC');
   const [docMethod, setDocMethod] = useState<LegalOpinionMethod>('FIRAC');
 

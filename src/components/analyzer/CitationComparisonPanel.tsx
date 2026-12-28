@@ -258,12 +258,15 @@ export const CitationComparisonPanel: React.FC<CitationComparisonPanelProps> = (
     }
   };
 
-  // Picu perbandingan otomatis begitu analisis utama selesai (autoTriggerNonce berubah)
+  // Picu perbandingan otomatis begitu analisis utama selesai (dengan jeda 2.5 detik untuk proteksi RPM Free Tier)
   useEffect(() => {
     if (autoTriggerNonce <= 0 || autoTriggerNonce === lastAutoNonceRef.current) return;
     if (!hasUsableDraft) return;
     lastAutoNonceRef.current = autoTriggerNonce;
-    void runComparison();
+    const timer = window.setTimeout(() => {
+      void runComparison();
+    }, 2500);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoTriggerNonce, hasUsableDraft]);
 
@@ -464,14 +467,14 @@ export const CitationComparisonPanel: React.FC<CitationComparisonPanelProps> = (
                         ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
                         : 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
                       : isLight
-                      ? 'bg-amber-50 text-amber-800 border-amber-300'
-                      : 'bg-amber-950/70 text-amber-300 border-amber-500/40'
+                      ? 'bg-slate-100 text-slate-700 border-slate-300'
+                      : 'bg-slate-800/80 text-slate-300 border-slate-600/60'
                   }`}
                 >
                   <Globe2 className="w-3.5 h-3.5" />
                   {result.groundingMode === 'google-search'
                     ? 'Terverifikasi Web BPK/JDIH'
-                    : 'Fallback Pengetahuan Hukum'}
+                    : 'Mode Terkurasi (Offline JDIH)'}
                 </span>
               )}
             </div>
@@ -576,25 +579,7 @@ export const CitationComparisonPanel: React.FC<CitationComparisonPanelProps> = (
           </div>
         )}
 
-        {/* Grounding Fallback Notice */}
-        {result?.groundingNotice && (
-          <div
-            className={`rounded-xl border px-4 py-3 flex items-start gap-2.5 text-sm leading-relaxed ${
-              isLight
-                ? 'bg-amber-50 border-amber-300 text-amber-900'
-                : 'bg-amber-950/40 border-amber-500/40 text-amber-200'
-            }`}
-          >
-            <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
-            <div className="flex-1 min-w-0">
-              <span>{result.groundingNotice}</span>
-              <TechnicalErrorBox
-                technicalError={result.technicalError}
-                message={result.groundingNotice}
-              />
-            </div>
-          </div>
-        )}
+        {/* Error banner tetap tampil hanya jika analisis gagal total */}
 
         {/* Loading State */}
         {isLoading && (

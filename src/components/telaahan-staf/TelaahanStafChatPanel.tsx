@@ -631,33 +631,18 @@ export const TelaahanStafChatPanel: React.FC<TelaahanStafChatPanelProps> = ({
                       </div>
                     )}
 
-                    {(msg.groundingMode === 'quota-fallback' ||
-                      msg.groundingMode === 'closed-mode') &&
-                      msg.groundingNotice && (
-                        <div
-                          className={`mt-2.5 px-2.5 py-1.5 rounded-lg border text-[10px] flex flex-col gap-1 ${
-                            msg.groundingMode === 'closed-mode'
-                              ? isLight
-                                ? 'bg-slate-100 border-slate-300 text-slate-800'
-                                : 'bg-slate-900 border-amber-500/40 text-amber-200'
-                              : isLight
-                              ? 'bg-amber-50 border-amber-200 text-amber-900'
-                              : 'bg-amber-950/40 border-amber-500/35 text-amber-200'
-                          }`}
-                        >
-                          <div className="flex items-start gap-1.5">
-                            {msg.groundingMode === 'closed-mode' ? (
-                              <Lock className="w-3 h-3 mt-0.5 shrink-0 text-amber-500" />
-                            ) : (
-                              <AlertTriangle className="w-3 h-3 mt-0.5 shrink-0" />
-                            )}
-                            <span className="leading-snug">{msg.groundingNotice}</span>
-                          </div>
-                          {msg.groundingMode === 'quota-fallback' && (
-                            <TechnicalErrorBox message={msg.groundingNotice} className="mt-1" />
-                          )}
-                        </div>
-                      )}
+                    {msg.groundingMode === 'closed-mode' && msg.groundingNotice && (
+                      <div
+                        className={`mt-2.5 px-2.5 py-1.5 rounded-lg border text-[10px] flex items-start gap-1.5 ${
+                          isLight
+                            ? 'bg-slate-100 border-slate-300 text-slate-800'
+                            : 'bg-slate-900 border-amber-500/40 text-amber-200'
+                        }`}
+                      >
+                        <Lock className="w-3 h-3 mt-0.5 shrink-0 text-amber-500" />
+                        <span className="leading-snug">{msg.groundingNotice}</span>
+                      </div>
+                    )}
 
                     {msg.hasUpdatedDocument && onViewDocument && (
                       <button

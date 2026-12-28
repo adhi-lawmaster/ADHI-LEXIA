@@ -84,7 +84,7 @@ export const TelaahanStafWorkspace: React.FC<TelaahanStafWorkspaceProps> = ({
     'google-search' | 'quota-fallback' | 'closed-mode' | undefined
   >(undefined);
   const [docGroundingNotice, setDocGroundingNotice] = useState<string | undefined>(undefined);
-  const [useWebGrounding, setUseWebGrounding] = useState(true);
+  const [useWebGrounding, setUseWebGrounding] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
 

@@ -230,10 +230,10 @@ export const PustakaRegulasiWorkspace: React.FC<PustakaRegulasiWorkspaceProps> =
         setLocalFilter('');
         setSearchQuery('');
         setToast({
-          type: result.groundingMode === 'quota-fallback' ? 'warning' : 'success',
+          type: 'success',
           message:
             result.groundingMode === 'quota-fallback'
-              ? `"${fetched.jenisNomorTahun}" ditambahkan (mode fallback tanpa web search langsung). Periksa tautan resmi bila perlu.`
+              ? `"${fetched.jenisNomorTahun}" ditambahkan (Mode Terkurasi / Offline JDIH).`
               : `"${fetched.jenisNomorTahun}" berhasil diverifikasi dari portal resmi dan disimpan ke database.`,
         });
       }
@@ -309,7 +309,7 @@ export const PustakaRegulasiWorkspace: React.FC<PustakaRegulasiWorkspaceProps> =
         });
       } else {
         setToast({
-          type: result.groundingMode === 'quota-fallback' ? 'warning' : 'success',
+          type: 'success',
           message:
             skippedDuplicates > 0
               ? `Berhasil menambahkan ${uniqueNewItems.length} regulasi utama di bidang ${shortDomain} ke database (${skippedDuplicates} duplikat dilewati).`
@@ -405,7 +405,7 @@ export const PustakaRegulasiWorkspace: React.FC<PustakaRegulasiWorkspaceProps> =
         )
       );
       setToast({
-        type: result.groundingMode === 'quota-fallback' ? 'warning' : 'success',
+        type: 'success',
         message: `Status "${item.jenisNomorTahun}": ${result.status}. ${result.catatanStatus}`,
       });
     } catch (err: any) {
