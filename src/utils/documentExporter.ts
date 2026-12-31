@@ -3378,6 +3378,7 @@ function getBriefRiskPalette(level: ExecutiveBriefRiskLevel): {
 function formatBriefModuleLabel(mod: ExecutiveBriefData['sumberModul']): string {
   if (mod === 'legal_opinion') return 'Legal Opinion';
   if (mod === 'telaahan_staf') return 'Telaahan Staf';
+  if (mod === 'legal_drafting') return 'Perancangan Regulasi';
   return 'Legislative Draft Analyzer';
 }
 

@@ -236,8 +236,12 @@ export default function App() {
       }, 150);
     } catch (err: any) {
       console.error('Error saat proses legal drafting:', err);
-      setErrorMsg(err.message || 'Terjadi kesalahan jaringan atau server saat memproses perancangan hukum.');
-      setErrorTechDetail(extractTechnicalDetailFromError(err));
+      const rawErrMsg = err?.message || 'Terjadi kesalahan jaringan atau server saat memproses perancangan hukum.';
+      setErrorMsg(rawErrMsg);
+      setErrorTechDetail(
+        extractTechnicalDetailFromError(err) ||
+          `[Detail Teknis: ${err?.name || 'Error'} - ${rawErrMsg}]`
+      );
     } finally {
       clearInterval(intervalId);
       setIsLoading(false);

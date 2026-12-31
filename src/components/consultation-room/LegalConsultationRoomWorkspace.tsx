@@ -565,7 +565,10 @@ export const LegalConsultationRoomWorkspace: React.FC<LegalConsultationRoomWorks
       if (err?.name !== 'AbortError') {
         const msg = err?.message || 'Gagal terhubung ke server Legal Consultation Room.';
         setErrorMsg(msg);
-        setErrorTechDetail(extractTechnicalDetailFromError(err));
+        setErrorTechDetail(
+          extractTechnicalDetailFromError(err) ||
+            `[Detail Teknis: ${err?.name || 'Error'} - ${msg}]`
+        );
         const errored = liveMessages.map((m) =>
           m.id === aiMsgId
             ? {

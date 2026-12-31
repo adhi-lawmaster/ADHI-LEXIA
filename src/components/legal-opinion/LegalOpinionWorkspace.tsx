@@ -444,8 +444,14 @@ export const LegalOpinionWorkspace: React.FC<LegalOpinionWorkspaceProps> = ({
               setDocGroundingMode(groundingMode);
               setDocGroundingNotice(groundingNotice);
             }
-            if ((isFallback || model === 'statutory-fallback') && technicalError) {
-              setErrorTechDetail(technicalError);
+            if (isFallback || model === 'statutory-fallback') {
+              setErrorMsg(
+                'Statutory Fallback Aktif — layanan analisis AI mengalami kendala sementara sehingga draf disusun dengan kerangka cadangan aman.'
+              );
+              setErrorTechDetail(
+                technicalError ||
+                  '[Detail Teknis: Error - Semua kandidat model Gemini gagal merespons]'
+              );
             }
             setMessages((prev) =>
               prev.map((m) =>
@@ -480,7 +486,10 @@ export const LegalOpinionWorkspace: React.FC<LegalOpinionWorkspaceProps> = ({
       if (err?.name === 'AbortError') return;
       const errText = err?.message || 'Gagal terhubung ke layanan Legal Opinion.';
       setErrorMsg(errText);
-      setErrorTechDetail(extractTechnicalDetailFromError(err));
+      setErrorTechDetail(
+        extractTechnicalDetailFromError(err) ||
+          `[Detail Teknis: ${err?.name || 'Error'} - ${errText}]`
+      );
       setMessages((prev) =>
         prev.map((m) =>
           m.id === aiMsgId

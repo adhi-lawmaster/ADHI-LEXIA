@@ -27,7 +27,9 @@ export interface ApiKeyStatus {
 }
 
 let cachedServerHasKey: boolean | null = null;
+let cachedServerHasKeyCheckedAt = 0;
 let pendingServerCheck: Promise<boolean> | null = null;
+const NEGATIVE_SERVER_CACHE_TTL_MS = 10_000;
 
 export function getStoredManualApiKey(): string {
   if (typeof window === 'undefined') return '';
@@ -121,7 +123,12 @@ export function getGeminiRequestHeaders(
  * tanpa pernah mengekspos nilai kunci ke frontend.
  */
 export async function checkServerHasApiKey(forceRefresh = false): Promise<boolean> {
-  if (!forceRefresh && cachedServerHasKey !== null) {
+  const isCacheFresh =
+    cachedServerHasKey === true ||
+    (cachedServerHasKey === false &&
+      Date.now() - cachedServerHasKeyCheckedAt < NEGATIVE_SERVER_CACHE_TTL_MS);
+
+  if (!forceRefresh && isCacheFresh && cachedServerHasKey !== null) {
     return cachedServerHasKey;
   }
   if (!forceRefresh && pendingServerCheck) {
@@ -131,10 +138,15 @@ export async function checkServerHasApiKey(forceRefresh = false): Promise<boolea
   pendingServerCheck = (async () => {
     try {
       const resp = await fetch('/api/health', { cache: 'no-store' });
-      if (!resp.ok) return false;
+      if (!resp.ok) {
+        cachedServerHasKey = false;
+        cachedServerHasKeyCheckedAt = Date.now();
+        return false;
+      }
       const data = await resp.json().catch(() => null);
       const hasKey = Boolean(data?.hasServerApiKey);
       cachedServerHasKey = hasKey;
+      cachedServerHasKeyCheckedAt = Date.now();
       return hasKey;
     } catch {
       return false;

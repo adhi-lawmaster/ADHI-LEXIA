@@ -51,8 +51,13 @@ function resolveGeminiClient(req: Request): {
   apiKey: string;
   source: 'manual-header' | 'server-env' | 'none';
 } {
-  const headerKey = String(req.get('x-gemini-api-key') || '').trim();
-  const envKey = String(process.env.GEMINI_API_KEY || '').trim();
+  const cleanKey = (raw: unknown) =>
+    String(raw || '')
+      .trim()
+      .replace(/^["']+|["']+$/g, '')
+      .trim();
+  const headerKey = cleanKey(req.get('x-gemini-api-key'));
+  const envKey = cleanKey(process.env.GEMINI_API_KEY);
   const resolvedKey = headerKey || envKey;
   if (!resolvedKey) {
     return { ai: null, apiKey: '', source: 'none' };
@@ -69,6 +74,22 @@ function resolveGeminiClient(req: Request): {
     apiKey: resolvedKey,
     source: headerKey ? 'manual-header' : 'server-env',
   };
+}
+
+function buildGenerateConfigForModel(
+  modelName: string,
+  baseConfig: Record<string, any>
+): Record<string, any> {
+  const isHeliumOrGen4 = /^gemini-(helium|4)/i.test(modelName);
+  if (!isHeliumOrGen4) {
+    return baseConfig;
+  }
+  const { thinkingConfig, temperature, topP, topK, ...safeConfig } = baseConfig;
+  void thinkingConfig;
+  void temperature;
+  void topP;
+  void topK;
+  return safeConfig;
 }
 
 function extractGeminiErrorDetails(err: unknown): {
@@ -141,17 +162,20 @@ function extractGeminiErrorDetails(err: unknown): {
     }
   }
 
-  if (typeof rawMessage === 'string') {
+  for (let depth = 0; depth < 3; depth++) {
+    if (typeof rawMessage !== 'string') break;
     const trimmed = rawMessage.trim();
     const jsonStart = trimmed.search(/[\{\[]/);
-    if (jsonStart >= 0) {
-      const extracted = tryExtractFromJsonPayload(trimmed.slice(jsonStart));
-      if (extracted) {
-        rawMessage = extracted;
-      } else if (trimmed.includes('"httpMeta"') && jsonStart > 0) {
-        const prefix = trimmed.slice(0, jsonStart).replace(/:\s*$/, '').trim();
-        if (prefix) rawMessage = prefix;
-      }
+    if (jsonStart < 0) break;
+    const extracted = tryExtractFromJsonPayload(trimmed.slice(jsonStart));
+    if (extracted && extracted !== rawMessage) {
+      rawMessage = extracted;
+    } else if (trimmed.includes('"httpMeta"') && jsonStart > 0) {
+      const prefix = trimmed.slice(0, jsonStart).replace(/:\s*$/, '').trim();
+      if (prefix) rawMessage = prefix;
+      break;
+    } else {
+      break;
     }
   }
 
@@ -163,9 +187,10 @@ function extractGeminiErrorDetails(err: unknown): {
   }
 
   const cleanMsg = String(rawMessage || 'Unknown Gemini API error')
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_API_KEY]')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 260);
+    .slice(0, 500);
 
   const technicalDetail = status
     ? `[Detail Teknis: Error ${status} - ${cleanMsg}]`
@@ -850,11 +875,11 @@ ${statutorySection}
         const response = await ai.models.generateContent({
           model: modelCandidate,
           contents: structuredPrompt,
-          config: {
+          config: buildGenerateConfigForModel(modelCandidate, {
             systemInstruction: SYSTEM_INSTRUCTION_LEGAL_ENGINE,
             temperature: 0.25, // Nilai temperatur terukur untuk presisi yuridis dan kepatuhan norma
             topP: 0.95,
-          },
+          }),
         });
 
         if (response.text && response.text.trim().length > 100) {
@@ -964,17 +989,17 @@ PRINSIP AUDIT WAJIB:
 - Untuk kolom **Tingkat Risiko** pada matriks pasal/diktum, HANYA gunakan salah satu label baku berikut agar badge warna otomatis ter-render sempurna: **KRITIS**, **SEDANG**, **MINOR**, atau **SESUAI**.
 - Jangan menambahkan basa-basi pembuka/penutup seperti "Tentu, berikut adalah...".
 
-STANDAR KETAJAMAN KRITIS & ANTI-KONTRADIKSI WAJIB (BERLAKU SEJAK DRAF PERTAMA — KHUSUSNYA BAGIAN IV & V):
+STANDAR KETAJAMAN KRITIS, DOKTRIN HUKUM & ANTI-KONTRADIKSI WAJIB (BERLAKU SEJAK DRAF PERTAMA — KHUSUSNYA BAGIAN IV & V):
 1. **KONSISTENSI KEPUTUSAN & REKOMENDASI (ANTI-KONTRADIKSI):**
    - Pastikan rekomendasi opsi kebijakan di Bagian IV (Analisis & Audit Lampiran) serta Bagian V (Penutup & Rekomendasi Tindak Lanjut) dan status kelayakan di Bagian I selaras 100% dengan temuan kelemahan.
    - Jika ditemukan cacat formil serius, inkonsistensi tahun anggaran, atau risiko pemberlakuan surut (retroaktif), **JANGAN** merekomendasikan pengesahan langsung; **WAJIB** rekomendasikan **penundaan penetapan untuk penyempurnaan menyeluruh dan penyesuaian masa berlaku secara prospektif**.
 2. **KETEPATAN DOKTRIN HUKUM ADMINISTRASI & KEUANGAN DAERAH:**
-   - **Wajib bedakan secara tegas** objek pengujian norma peraturan (**uji materiil di Mahkamah Agung** untuk *regeling*: Perda/Perkada) dengan sengketa tindakan/keputusan pejabat (**PTUN** untuk *beschikking*/KTUN atau **gugatan perdata**).
-   - **LARANG KERAS** mengkualifikasikan keterbatasan SDM (misalnya kekurangan dokter/pegawai), kerusakan alat, atau kendala manajerial internal sebagai **"force majeure"**. Tegaskan bahwa hal tersebut adalah **risiko manajerial internal** yang wajib dimitigasi melalui **Rencana Aksi Perbaikan (*Corrective Action Plan*)** dan **sanksi administratif kepegawaian**.
-   - Jika objek kajian berkaitan dengan layanan publik daerah dan BLUD, **WAJIB** menguji pemisahan antara rezim **Standar Pelayanan Minimal (SPM) urusan wajib daerah** dengan **standar mutu internal instansi**, **WAJIB** memerintahkan **penyandingan pasal (*regulatory mapping*)** sebelum mencabut rujukan regulasi lama, serta **WAJIB** memasukkan klausul pencegahan **pendanaan ganda (*double funding*)** antara **APBD murni dan RBA BLUD**.
+   - **Wajib membedakan secara tegas** objek pengujian norma peraturan (**uji materiil di Mahkamah Agung** untuk *regeling*: Perda/Perkada) dengan sengketa tindakan/keputusan pejabat (**PTUN** untuk *beschikking*/KTUN atau **gugatan perdata**).
+   - **LARANG KERAS** mengkualifikasikan keterbatasan SDM (misalnya kekurangan dokter/pegawai), kerusakan alat, atau kendala manajerial internal sebagai **"force majeure"**. Tegaskan secara eksplisit bahwa hal tersebut merupakan **risiko manajerial internal** yang harus dimitigasi melalui **Rencana Aksi Perbaikan (*Corrective Action Plan*)** dan **sanksi administratif kepegawaian**.
+   - Jika objek kajian berkaitan dengan layanan publik daerah dan **BLUD**, **WAJIB**: (a) menguji pemisahan antara rezim **Standar Pelayanan Minimal (SPM) urusan wajib daerah** dengan **standar mutu internal instansi**; (b) memerintahkan **penyandingan pasal (*regulatory mapping*)** sebelum mencabut rujukan regulasi lama; serta (c) memasukkan klausul pencegahan **pendanaan ganda (*double funding*)** antara **APBD murni dan RBA BLUD**.
 3. **KELENGKAPAN NORMA PENGAMAN & SIMETRI SITASI:**
    - Selalu periksa dan kritisi ketiadaan **Ketentuan Peralihan**, **sanksi administratif (*lex imperfecta*)**, **klausul peninjauan ulang target tahunan berbasis *baseline***, serta **audit validitas data dan perlindungan kerahasiaan data pribadi/rekam medis**.
-   - Pastikan seluruh peraturan perundang-undangan yang disebut di dalam isi laporan (Bagian I, II, III, IV, dan V) tercantum secara **simetris dan konsisten** dengan daftar dasar hukum/batu uji (tanpa meninggalkan regulasi lama yang sudah dicabut tanpa catatan).
+   - Pastikan seluruh peraturan perundang-undangan yang disebut di dalam isi laporan (Bagian I, II, III, IV, dan V) tercantum secara **simetris dan lengkap** pada daftar dasar hukum/batu uji (tanpa asimetri sitasi dan tanpa membiarkan regulasi yang sudah dicabut tanpa catatan status).
    - Gunakan **bahasa hukum Indonesia yang baku, formal, bebas dari salah ketik (typo)**, dan siap disajikan sebagai naskah resmi instansi pemerintah.
 `;
 
@@ -1221,8 +1246,9 @@ Poin audit wajib:
 - **Perkada**: DILARANG memuat sanksi pidana (hanya sanksi administratif).
 - **SK (Beschikking)**: DILARANG memuat norma umum mengikat publik atau sanksi pidana/denda; diktum terakhir wajib mengatur berlakunya SK & klausul perbaikan kekeliruan administratif.
 - Sebutkan secara **spesifik pasal dalam UU/PP/Permendagri pembanding** yang berpotensi dilanggar atau tumpang tindih, serta kritik terhadap kalimat ambigu/multitafsir (Asas *Lex Certa*, penggunaan kata "wajib"/"dapat"/"dilarang").
+- **Audit Norma Pengaman & Doktrin Wajib:** Periksa dan kritisi ketiadaan **Ketentuan Peralihan**, **sanksi administratif (*lex imperfecta*)**, **klausul peninjauan ulang target tahunan berbasis *baseline***, **audit validitas data & perlindungan kerahasiaan data pribadi/rekam medis**, serta risiko **pemberlakuan surut (retroaktif)**. Bedakan tegas uji materiil di Mahkamah Agung (*regeling*) vs PTUN (*beschikking*/KTUN) vs gugatan perdata. **DILARANG** mengkualifikasikan keterbatasan SDM, kerusakan alat, atau kendala manajerial internal sebagai *force majeure*. Bila terkait layanan publik/BLUD, uji pemisahan **SPM urusan wajib daerah** vs **standar mutu internal instansi**, perintahkan **penyandingan pasal (*regulatory mapping*)** sebelum mencabut regulasi lama, dan wajibkan klausul pencegahan **pendanaan ganda (*double funding*)** antara **APBD murni dan RBA BLUD**.
 - Pada kolom **Tingkat Risiko**, WAJIB gunakan salah satu kata baku ini saja (tanpa tambahan kata lain): **KRITIS**, **SEDANG**, **MINOR**, atau **SESUAI**.
-- Pada kolom **Rekomendasi Redaksi Baru**, tuliskan ulang bunyi ${unitRefWord} tersebut secara utuh & siap salin sesuai standar legal drafting.
+- Pada kolom **Rekomendasi Redaksi Baru**, tuliskan ulang bunyi ${unitRefWord} tersebut secara utuh & siap salin sesuai standar legal drafting (bahasa hukum Indonesia baku, bebas typo).
 
 FORMAT OUTPUT WAJIB (PERSIS 5 KOLOM, TANPA TEKS PEMBUKA):
 | ${unitHeader} | Rumusan Asli dalam Draf | Tingkat Risiko | Analisis Yuridis & Batu Uji | Rekomendasi Redaksi Baru |
@@ -1255,6 +1281,7 @@ Selain 3 baris Lapis A di atas, **bedah satu per satu butir/indikator/bagian/mat
 - **Cacat logika target / operator pembanding** (mis. operator \`<=\` tertukar \`>=\` atau \`<\` vs \`>\`, target tahunan \`100%\` padahal standar ambang batas maksimal \`<= 20%\`).
 - **Standar teknis / keselamatan / pelayanan yang di bawah ambang wajib regulasi nasional** (mis. ketersediaan APD/keselamatan pasien < 100%, standar kematian IGD terlalu tinggi, uang muka darurat vs UU Kesehatan terbaru/PP/Permenkes/Kepmenkes/Permendagri pembanding).
 - **Inkonsistensi uraian teknis, rumus pembilang-penyebut, & copy-paste** (mis. fraksi tanpa pengali \`x 100%\` atau \`x 1000 permil\`, definisi operasional yang terduplikasi antar-unit berbeda, penanggung jawab pengumpul data tidak selaras).
+- **Doktrin Hukum Administrasi, BLUD & Norma Pengaman (WAJIB bila relevan):** (a) **DILARANG** mengkualifikasikan keterbatasan SDM/dokter/pegawai, kerusakan alat, atau kendala manajerial internal sebagai *"force majeure"* — nyatakan sebagai risiko manajerial internal yang wajib dimitigasi melalui **Rencana Aksi Perbaikan (*Corrective Action Plan*)** dan **sanksi administratif kepegawaian**; (b) jika menyangkut layanan publik/BLUD, uji pemisahan **SPM urusan wajib daerah** vs **standar mutu internal instansi**, perintahkan **penyandingan pasal (*regulatory mapping*)** sebelum mencabut regulasi lama, dan masukkan klausul pencegahan **pendanaan ganda (*double funding*)** antara **APBD murni dan RBA BLUD**; (c) periksa ketiadaan **Ketentuan Peralihan**, **sanksi administratif (*lex imperfecta*)**, **klausul peninjauan ulang target tahunan berbasis *baseline***, serta **audit validitas data dan perlindungan kerahasiaan data pribadi/rekam medis**; (d) bedakan tegas uji materiil **Mahkamah Agung** (*regeling*) vs **PTUN** (*beschikking*/KTUN) vs gugatan perdata.
 - Sebutkan secara spesifik nomor lampiran, nomor matriks, dan butirnya pada kolom pertama (contoh: **Lampiran I: Matriks No. 1 (Gawat Darurat Butir 7 & 8)**, **Lampiran II (Uraian Teknis Butir 1 s.d. 21)**).
 
 Pada kolom **Tingkat Risiko**, WAJIB gunakan salah satu label baku ini saja: **KRITIS**, **SEDANG**, **MINOR**, atau **SESUAI**.
@@ -1310,7 +1337,12 @@ Format tepat Bagian I:
 ===SECTION_V===
 
 ### FORMAT BAGIAN V (setelah ===SECTION_V===):
-Tulis paragraf **Kesimpulan Akhir Kelayakan Draf** yang tegas dan objektif, diikuti **Daftar Langkah Tindak Lanjut Konkret** (bernomor 1, 2, 3, ...) termasuk perbaikan Lampiran bila ditemukan anomali/ketidaksesuaian (termasuk rentang tahun sub-tabel & artefak \`\${ttd_pengirim}\`), sebelum draf diajukan ke tahap harmonisasi ${institutionLabel} / Kanwil Kemenkumham atau penandatanganan Kepala Daerah.`;
+Tulis paragraf **Kesimpulan Akhir Kelayakan Draf** yang tegas, objektif, dan bebas typo, diikuti **Daftar Langkah Tindak Lanjut Konkret** (bernomor 1, 2, 3, ...) termasuk perbaikan Lampiran bila ditemukan anomali/ketidaksesuaian (seperti rentang tahun sub-tabel & artefak \`\${ttd_pengirim}\`), sebelum draf diajukan ke tahap harmonisasi ${institutionLabel} / Kanwil Kemenkumham atau penandatanganan Kepala Daerah.
+
+**KAIDAH WAJIB ANTI-KONTRADIKSI & DOKTRIN FINAL (BAGIAN I, IV & V):**
+1. **Konsistensi 100%:** Status kelayakan di Bagian I, temuan di Bagian IV, dan rekomendasi di Bagian V WAJIB selaras tanpa kontradiksi internal. Jika ditemukan **cacat formil serius**, **inkonsistensi tahun anggaran**, atau **risiko pemberlakuan surut (retroaktif)**, **DILARANG** merekomendasikan pengesahan langsung (*Layak Ditetapkan*); **WAJIB** pilih *Perlu Revisi Substansial* atau *Tidak Layak - Bertentangan dengan Regulasi Lebih Tinggi* serta rekomendasikan **penundaan penetapan untuk penyempurnaan menyeluruh dan penyesuaian masa berlaku secara prospektif**.
+2. **Ketepatan Doktrin & Keuangan Daerah:** Bedakan tegas risiko **uji materiil di Mahkamah Agung** (*regeling*) dengan sengketa **PTUN** (*beschikking*/KTUN) atau **gugatan perdata**. **DILARANG** menyebut keterbatasan SDM/kerusakan alat/kendala manajerial internal sebagai *"force majeure"* — tegaskan sebagai **risiko manajerial internal** yang dimitigasi melalui **Rencana Aksi Perbaikan (*Corrective Action Plan*)** dan **sanksi administratif kepegawaian**. Bila terkait layanan publik/BLUD, cantumkan tindak lanjut pemisahan **SPM urusan wajib daerah** vs **standar mutu internal instansi**, perintah **penyandingan pasal (*regulatory mapping*)** sebelum mencabut regulasi lama, dan klausul pencegahan **pendanaan ganda (*double funding*)** antara **APBD murni dan RBA BLUD**.
+3. **Norma Pengaman & Simetri Sitasi:** Pastikan rekomendasi juga menutup ketiadaan **Ketentuan Peralihan**, **sanksi administratif (*lex imperfecta*)**, **klausul peninjauan ulang target tahunan berbasis *baseline***, serta **audit validitas data dan perlindungan kerahasiaan data pribadi/rekam medis**. Seluruh peraturan perundang-undangan yang disebut di Bagian I, IV, dan V WAJIB tercantum secara **simetris dan lengkap** dengan dasar hukum/batu uji (tanpa asimetri sitasi). Gunakan **bahasa hukum Indonesia baku, formal, bebas salah ketik (typo)**. `;
       break;
   }
 
@@ -1545,12 +1577,12 @@ app.post('/v1/analyze-draft-stage', async (req: Request, res: Response) => {
         const response = await ai.models.generateContent({
           model: modelCandidate,
           contents: stagePrompt,
-          config: {
+          config: buildGenerateConfigForModel(modelCandidate, {
             systemInstruction: SYSTEM_INSTRUCTION_LEGAL_CRITIC,
             temperature: 0.2,
             topP: 0.92,
             thinkingConfig: { thinkingBudget: 1024 },
-          },
+          }),
         });
 
         if (response.text && response.text.trim().length > 60) {
@@ -1824,12 +1856,12 @@ app.post('/v1/analyze-draft-stream', async (req: Request, res: Response) => {
           const responseStream = await ai.models.generateContentStream({
             model: modelCandidate,
             contents: phasePrompt,
-            config: {
+            config: buildGenerateConfigForModel(modelCandidate, {
               systemInstruction: SYSTEM_INSTRUCTION_LEGAL_CRITIC,
               temperature: 0.2,
               topP: 0.92,
               thinkingConfig: { thinkingBudget: 1024 },
-            },
+            }),
           });
 
           let phaseText = '';
@@ -1956,6 +1988,7 @@ Buat **baris terpisah** untuk SETIAP butir/indikator/matriks spesifik yang menga
 - **Cacat logika target / operator terbalik** (mis. \`<=\` tertukar \`>=\`, target tahunan \`100%\` padahal ambang batas maksimal \`<= 20%\`).
 - **Standar teknis/keselamatan/pelayanan di bawah ambang wajib regulasi nasional** (mis. APD/keselamatan pasien < 100%, batas kematian IGD terlalu tinggi, uang muka darurat vs UU Kesehatan terbaru/PP/Permenkes/Kepmenkes/Permendagri).
 - **Ketidaklengkapan rumus fraksi/pembilang-penyebut** (tanpa pengali \`x 100%\` atau \`x 1000 permil\`), definisi operasional copy-paste antar-unit, & ketidakseragaman penanggung jawab data.
+- **Doktrin Hukum Administrasi, BLUD & Norma Pengaman (WAJIB bila relevan):** (a) **LARANG KERAS** menyebut keterbatasan SDM (dokter/pegawai), kerusakan alat, atau kendala manajerial internal sebagai *"force majeure"* — tegaskan sebagai **risiko manajerial internal** yang wajib dimitigasi dengan **Rencana Aksi Perbaikan (*Corrective Action Plan*)** dan **sanksi administratif kepegawaian**; (b) jika terkait layanan publik/BLUD, uji pemisahan **SPM urusan wajib daerah** vs **standar mutu internal instansi**, perintahkan **penyandingan pasal (*regulatory mapping*)** sebelum mencabut regulasi lama, dan wajibkan klausul pencegahan **pendanaan ganda (*double funding*)** antara **APBD murni dan RBA BLUD**; (c) periksa ketiadaan **Ketentuan Peralihan**, **sanksi administratif (*lex imperfecta*)**, **klausul peninjauan ulang target tahunan berbasis *baseline***, serta **audit validitas data dan perlindungan kerahasiaan data pribadi/rekam medis**; (d) bedakan tegas uji materiil **Mahkamah Agung** (*regeling*) vs **PTUN** (*beschikking*/KTUN) vs gugatan perdata.
 - Gunakan label spesifik di kolom pertama (mis. \`**Lampiran I: Matriks No. 1 (Gawat Darurat Butir 7 & 8)**\`, \`**Lampiran I: Matriks No. 2 (Rawat Jalan Butir 4 & 7)**\`, \`**Lampiran II (Uraian Teknis SPM Butir 1 s.d. 21)**\`).
 
 ATURAN FORMAT:
@@ -2085,18 +2118,18 @@ Sebelum mengutip Undang-Undang, Peraturan Pemerintah, Peraturan Presiden, Peratu
   4. **Aspek Substansi, Keuangan, & Operasional (±150 kata):** Kaji kelayakan materi muatan, efektivitas penyelenggaraan layanan publik, dan implikasi keuangan/penganggaran (jika relevan).
   5. **Aspek Mitigasi Risiko Hukum & Opsi Kebijakan (±150 kata):** Bedah celah hukum (*legal loopholes*), risiko temuan audit BPK/Inspektorat, potensi sengketa hukum (bedakan tegas uji materiil MA vs PTUN vs perdata/Tipikor), serta bandingkan secara kritis **Opsi A (Disetujui dengan Syarat)** vs **Opsi B (Ditunda/Ditolak)** beserta konsekuensinya bagi pimpinan, ditambah tabel matriks risiko bila membantu.
 
-=== STANDAR KETAJAMAN KRITIS, DOKTRIN HUKUM & ANTI-KONTRADIKSI WAJIB (SEJAK DRAF PERTAMA) ===
-Terapkan seluruh kaidah berikut secara ketat saat menyusun Bagian I (termasuk Kesimpulan Awal CIRAC), Bagian III (Dasar Hukum), Bagian IV (Analisis Yuridis / Bagian III pada IRAC), Bagian V (Kesimpulan & Rekomendasi / Bagian IV pada IRAC), dan Bagian VI (Daftar Sitasi / Bagian V pada IRAC):
+=== STANDAR KETAJAMAN KRITIS, DOKTRIN HUKUM & ANTI-KONTRADIKSI WAJIB (SEJAK DRAF PERTAMA — TANPA REVISI ULANG) ===
+Terapkan seluruh kaidah berikut secara ketat saat menyusun Bagian I (termasuk Kesimpulan Utama CIRAC), Bagian III (Dasar Hukum), Bagian IV (Analisis Yuridis / Bagian III pada IRAC), Bagian V (Kesimpulan & Rekomendasi / Bagian IV pada IRAC), dan Bagian VI (Daftar Sitasi / Bagian V pada IRAC):
 1. **KONSISTENSI KEPUTUSAN & REKOMENDASI (ANTI-KONTRADIKSI):**
-   - Pastikan rekomendasi opsi kebijakan di Bagian IV (Analisis) dan Bagian V (Kesimpulan & Rekomendasi) — serta Bagian I bila menggunakan CIRAC — **selaras 100%** dengan temuan kelemahan.
+   - Pastikan rekomendasi opsi kebijakan di Bagian IV (Analisis Yuridis) dan Bagian V (Kesimpulan & Rekomendasi) — serta Bagian I bila menggunakan CIRAC — **selaras 100%** dengan seluruh temuan kelemahan.
    - Apabila ditemukan **cacat formil serius**, **inkonsistensi tahun anggaran**, atau **risiko pemberlakuan surut (retroaktif)**, **DILARANG** merekomendasikan pengesahan langsung; **WAJIB** merekomendasikan **penundaan penetapan untuk penyempurnaan menyeluruh dan penyesuaian masa berlaku secara prospektif**.
 2. **KETEPATAN DOKTRIN HUKUM ADMINISTRASI & KEUANGAN DAERAH:**
-   - **Wajib bedakan secara tegas** objek pengujian norma peraturan (**uji materiil di Mahkamah Agung** untuk *regeling*) dengan sengketa tindakan/keputusan pejabat (**PTUN** untuk *beschikking*/KTUN atau **gugatan perdata**). Jangan pernah menyamakan keduanya.
-   - **LARANG KERAS** mengkualifikasikan keterbatasan SDM (misalnya kekurangan dokter/pegawai), kerusakan alat, atau kendala manajerial internal sebagai **"force majeure"**. Tegaskan secara eksplisit bahwa hal tersebut merupakan **risiko manajerial internal** yang wajib dimitigasi melalui **Rencana Aksi Perbaikan (*Corrective Action Plan*)** dan **sanksi administratif kepegawaian**.
-   - Jika objek kajian berkaitan dengan layanan publik daerah dan **BLUD**, **WAJIB**: (a) menguji pemisahan antara rezim **SPM urusan wajib daerah** dengan **standar mutu internal instansi**; (b) memerintahkan **penyandingan pasal (*regulatory mapping*)** sebelum mencabut rujukan regulasi lama; serta (c) memasukkan klausul pencegahan **pendanaan ganda (*double funding*)** antara **APBD murni dan RBA BLUD**.
+   - **Wajib membedakan secara tegas** objek pengujian norma peraturan (**uji materiil di Mahkamah Agung** untuk *regeling*) dengan sengketa tindakan/keputusan pejabat (**PTUN** untuk *beschikking*/KTUN atau **gugatan perdata**). Jangan pernah menyamakan keduanya.
+   - **LARANG KERAS** mengkualifikasikan keterbatasan SDM (misalnya kekurangan dokter/pegawai), kerusakan alat, atau kendala manajerial internal sebagai **"force majeure"**. Tegaskan secara eksplisit bahwa hal tersebut merupakan **risiko manajerial internal** yang harus dimitigasi melalui **Rencana Aksi Perbaikan (*Corrective Action Plan*)** dan **sanksi administratif kepegawaian**.
+   - Jika objek kajian berkaitan dengan layanan publik daerah dan **BLUD**, **WAJIB**: (a) menguji pemisahan antara rezim **Standar Pelayanan Minimal (SPM) urusan wajib daerah** dengan **standar mutu internal instansi**; (b) memerintahkan **penyandingan pasal (*regulatory mapping*)** sebelum mencabut rujukan regulasi lama; serta (c) memasukkan klausul pencegahan **pendanaan ganda (*double funding*)** antara **APBD murni dan RBA BLUD**.
 3. **KELENGKAPAN NORMA PENGAMAN & SIMETRI SITASI:**
    - Selalu periksa dan kritisi ketiadaan **Ketentuan Peralihan**, **sanksi administratif (*lex imperfecta*)**, **klausul peninjauan ulang target tahunan berbasis *baseline***, serta **audit validitas data dan perlindungan kerahasiaan data pribadi/rekam medis**.
-   - **Simetri Sitasi Wajib:** Pastikan seluruh peraturan perundang-undangan yang disebut di dalam isi naskah (Bagian I, IV, V) tercantum secara **simetris dan lengkap** di dalam **Bagian III (Dasar Hukum)** dan **Bagian VI (Daftar Sitasi)** (atau Bagian II & V bila struktur IRAC).
+   - **Simetri Sitasi Wajib (Anti-Asimetri):** Pastikan **SELURUH** peraturan perundang-undangan yang disebut di dalam isi naskah (Bagian I, IV, dan V) tercantum secara **simetris dan lengkap** di dalam **Bagian III (Dasar Hukum)** dan **Bagian VI (Daftar Sitasi)** (atau Bagian II & V bila menggunakan struktur IRAC) — tidak boleh ada regulasi yang muncul di isi analisis namun hilang dari Bagian III/VI atau sebaliknya.
    - Gunakan **bahasa hukum Indonesia yang baku, formal, bebas dari salah ketik (typo)**, dan siap disajikan sebagai naskah resmi instansi pemerintah.
 
 === FORMAT STREAMING WAJIB (JANGAN BUNGKUS DALAM \`\`\`markdown) ===
@@ -2144,12 +2177,12 @@ SUSUNAN BAB WAJIB (IKUTI PERSIS JUDUL & URUTAN BERIKUT):
 - \`## II. ISU HUKUM & KONTEKS FAKTA RINGKAS (ISSUE & KEY FACTS)\`
   - Sajikan rumusan isu hukum utama disertai konteks fakta kunci yang relevan secara ringkas & terstruktur.
 - \`## III. DASAR HUKUM & BATU UJI (RULE)\`
-  - Inventarisasi hierarkis peraturan perundang-undangan & status keberlakuannya (*Masih Berlaku* / *Diubah* / *Dicabut*).
+  - Inventarisasi hierarkis peraturan perundang-undangan & status keberlakuannya (*Masih Berlaku* / *Diubah* / *Dicabut*), **wajib simetris** dengan seluruh regulasi yang disebut di Bagian I, IV, V, dan VI.
 - \`## IV. ANALISIS YURIDIS & MITIGASI RISIKO (APPLICATION)\`
-  - **WAJIB ±800 kata (750–900 kata)** membedah **5 Sub-Dimensi Kajian** (Kewenangan & Kelembagaan ±150 kata; Dasar Hukum & Harmonisasi ±200 kata; Prosedural & Tata Naskah Dinas ±150 kata; Substansi/Keuangan/Operasional ±150 kata; Mitigasi Risiko & Opsi A vs Opsi B ±150 kata) untuk membuktikan & menopang Kesimpulan Utama di Bagian I, lengkap dengan sitasi \`[Sumber: ...]\`.
+  - **WAJIB ±800 kata (750–900 kata)** membedah **5 Sub-Dimensi Kajian** (Kewenangan & Kelembagaan ±150 kata; Dasar Hukum & Harmonisasi ±200 kata; Prosedural & Tata Naskah Dinas ±150 kata; Substansi/Keuangan/Operasional ±150 kata; Mitigasi Risiko & Opsi A vs Opsi B ±150 kata) untuk membuktikan & menopang Kesimpulan Utama di Bagian I, lengkap dengan sitasi \`[Sumber: ...]\`, serta wajib menerapkan **doktrin anti-kontradiksi** (bedakan uji materiil MA vs PTUN vs perdata; larang *force majeure* untuk SDM/alat/manajerial internal; bila terkait BLUD uji pemisahan SPM vs standar mutu internal, *regulatory mapping*, dan anti-*double funding* APBD murni vs RBA BLUD; periksa Ketentuan Peralihan, *lex imperfecta*, *baseline* target tahunan, validitas data & kerahasiaan data pribadi/rekam medis).
 - \`## V. PENEGASAN KESIMPULAN & LANGKAH OPERASIONAL (FINAL CONCLUSION & ACTION PLAN)\`
-  - Penegasan konklusi akhir & urutan langkah operasional konkret (termasuk PIC/tahapan paraf & dokumentasi).
-- \`## VI. DAFTAR SITASI & REFERENSI HUKUM\` (pisahkan tegas \`### A. Dokumen / Berkas yang Dianalisis\` dan \`### B. Peraturan Perundang-undangan / Yurisprudensi / Doktrin yang Dikutip\`).`,
+  - Penegasan konklusi akhir yang **selaras 100%** dengan Bagian I & IV (bila ada cacat formil serius/inkonsistensi tahun anggaran/risiko retroaktif, wajib rekomendasikan **penundaan penetapan untuk penyempurnaan menyeluruh & penyesuaian masa berlaku prospektif**) serta urutan langkah operasional konkret (termasuk PIC/tahapan paraf & dokumentasi).
+- \`## VI. DAFTAR SITASI & REFERENSI HUKUM\` (pisahkan tegas \`### A. Dokumen / Berkas yang Dianalisis\` dan \`### B. Peraturan Perundang-undangan / Yurisprudensi / Doktrin yang Dikutip\` — **wajib simetris & lengkap** dengan Bagian I, III, IV, dan V).`,
     };
   }
 
@@ -2167,12 +2200,12 @@ SUSUNAN BAB WAJIB (IKUTI PERSIS JUDUL & URUTAN BERIKUT):
 - \`## I. ISU HUKUM (ISSUE)\`
   - Langsung rumuskan persoalan hukum normatif/tafsir pasal yang dikaji (jika ada fakta relevan, sisipkan ringkas dalam 1 paragraf pengantar di bagian ini; **JANGAN** membuat bab duduk perkara/fakta terpisah).
 - \`## II. DASAR HUKUM (RULE)\`
-  - Cantumkan pasal/ayat & regulasi batu uji secara hierarkis beserta status keberlakuannya (*Masih Berlaku* / *Diubah* / *Dicabut*).
+  - Cantumkan pasal/ayat & regulasi batu uji secara hierarkis beserta status keberlakuannya (*Masih Berlaku* / *Diubah* / *Dicabut*), **wajib simetris** dengan seluruh regulasi yang disebut di Bagian I, III, IV, dan V.
 - \`## III. ANALISIS YURIDIS (APPLICATION)\`
-  - **WAJIB ±800 kata (750–900 kata)** mengintegrasikan metode **penafsiran hukum (gramatikal, sistematis, teleologis)** bersama **5 Sub-Dimensi Kajian** (Kewenangan, Harmonisasi & Tafsir Norma, Prosedural/Tata Naskah, Substansi/Dampak Operasional, serta Celah Hukum / *Legal Loopholes* & Perbandingan Opsi A vs Opsi B), lengkap dengan sitasi \`[Sumber: ...]\`.
+  - **WAJIB ±800 kata (750–900 kata)** mengintegrasikan metode **penafsiran hukum (gramatikal, sistematis, teleologis)** bersama **5 Sub-Dimensi Kajian** (Kewenangan, Harmonisasi & Tafsir Norma, Prosedural/Tata Naskah, Substansi/Dampak Operasional, serta Celah Hukum / *Legal Loopholes* & Perbandingan Opsi A vs Opsi B), lengkap dengan sitasi \`[Sumber: ...]\`, serta wajib menerapkan **doktrin anti-kontradiksi** (bedakan uji materiil MA vs PTUN vs perdata; larang *force majeure* untuk SDM/alat/manajerial internal; bila terkait BLUD uji pemisahan SPM vs standar mutu internal, *regulatory mapping*, dan anti-*double funding* APBD murni vs RBA BLUD; periksa Ketentuan Peralihan, *lex imperfecta*, *baseline* target tahunan, validitas data & kerahasiaan data pribadi/rekam medis).
 - \`## IV. KESIMPULAN & SARAN (CONCLUSION)\`
-  - Jawaban normatif tegas atas tiap isu & saran tindak lanjut praktis.
-- \`## V. DAFTAR SITASI & REFERENSI HUKUM\` (pisahkan tegas \`### A. Dokumen / Berkas yang Dianalisis\` dan \`### B. Peraturan Perundang-undangan / Yurisprudensi / Doktrin yang Dikutip\`).`,
+  - Jawaban normatif tegas atas tiap isu yang **selaras 100%** dengan Bagian III (bila ada cacat formil serius/inkonsistensi tahun anggaran/risiko retroaktif, wajib rekomendasikan **penundaan penetapan untuk penyempurnaan menyeluruh & penyesuaian masa berlaku prospektif**) & saran tindak lanjut praktis.
+- \`## V. DAFTAR SITASI & REFERENSI HUKUM\` (pisahkan tegas \`### A. Dokumen / Berkas yang Dianalisis\` dan \`### B. Peraturan Perundang-undangan / Yurisprudensi / Doktrin yang Dikutip\` — **wajib simetris & lengkap** dengan Bagian I, II, III, dan IV).`,
     };
   }
 
@@ -2191,12 +2224,12 @@ SUSUNAN BAB WAJIB (IKUTI PERSIS JUDUL & URUTAN BERIKUT):
 - \`## II. ISU HUKUM (ISSUE)\`
   - Rumuskan pertanyaan hukum inti yang harus dijawab secara tajam.
 - \`## III. DASAR HUKUM & BATU UJI (RULE)\`
-  - Inventarisasi hierarkis peraturan perundang-undangan & status keberlakuannya (*Masih Berlaku* / *Diubah* / *Dicabut*).
+  - Inventarisasi hierarkis peraturan perundang-undangan & status keberlakuannya (*Masih Berlaku* / *Diubah* / *Dicabut*), **wajib simetris** dengan seluruh regulasi yang disebut di Bagian I, IV, V, dan VI.
 - \`## IV. ANALISIS YURIDIS & KRITIK HUKUM (APPLICATION)\`
-  - **WAJIB ±800 kata (750–900 kata)** membedah **5 Sub-Dimensi Kajian** (Kewenangan & Kelembagaan ±150 kata; Dasar Hukum & Harmonisasi ±200 kata; Prosedural & Tata Naskah Dinas ±150 kata; Substansi, Keuangan & Operasional ±150 kata; Mitigasi Risiko & Perbandingan Opsi A vs Opsi B ±150 kata + matriks risiko bila membantu), lengkap dengan sitasi \`[Sumber: ...]\`.
+  - **WAJIB ±800 kata (750–900 kata)** membedah **5 Sub-Dimensi Kajian** (Kewenangan & Kelembagaan ±150 kata; Dasar Hukum & Harmonisasi ±200 kata; Prosedural & Tata Naskah Dinas ±150 kata; Substansi, Keuangan & Operasional ±150 kata; Mitigasi Risiko & Perbandingan Opsi A vs Opsi B ±150 kata + matriks risiko bila membantu), lengkap dengan sitasi \`[Sumber: ...]\`, serta wajib menerapkan **doktrin anti-kontradiksi** (bedakan uji materiil MA vs PTUN vs perdata; larang *force majeure* untuk SDM/alat/manajerial internal; bila terkait BLUD uji pemisahan SPM vs standar mutu internal, *regulatory mapping*, dan anti-*double funding* APBD murni vs RBA BLUD; periksa Ketentuan Peralihan, *lex imperfecta*, *baseline* target tahunan, validitas data & kerahasiaan data pribadi/rekam medis).
 - \`## V. KESIMPULAN & REKOMENDASI TINDAK LANJUT (CONCLUSION)\`
-  - Jawaban tegas atas setiap isu hukum & rekomendasi langkah hukum berurutan.
-- \`## VI. DAFTAR SITASI & REFERENSI HUKUM\` (pisahkan tegas \`### A. Dokumen / Berkas yang Dianalisis\` dan \`### B. Peraturan Perundang-undangan / Yurisprudensi / Doktrin yang Dikutip\`).`,
+  - Jawaban tegas atas setiap isu hukum yang **selaras 100%** dengan Bagian IV (bila ada cacat formil serius/inkonsistensi tahun anggaran/risiko retroaktif, wajib rekomendasikan **penundaan penetapan untuk penyempurnaan menyeluruh & penyesuaian masa berlaku prospektif**) & rekomendasi langkah hukum berurutan.
+- \`## VI. DAFTAR SITASI & REFERENSI HUKUM\` (pisahkan tegas \`### A. Dokumen / Berkas yang Dianalisis\` dan \`### B. Peraturan Perundang-undangan / Yurisprudensi / Doktrin yang Dikutip\` — **wajib simetris & lengkap** dengan Bagian I, III, IV, dan V).`,
   };
 }
 
@@ -2241,7 +2274,7 @@ app.post('/v1/legal-opinion-stream', async (req: Request, res: Response) => {
       req.body || {};
     const activeMethod = normalizeLegalOpinionMethod(method);
     const methodBlueprint = buildLegalOpinionMethodBlueprint(activeMethod);
-    const enableWebGrounding = useWebGrounding !== false;
+    const enableWebGrounding = Boolean(useWebGrounding);
     const safeQuery = typeof query === 'string' ? query.trim() : '';
     const safeAttachments: Array<{
       name: string;
@@ -2385,6 +2418,7 @@ INSTRUKSI PENYAJIAN:
 - ${existingOpinionStr.startsWith('(Belum ada') || safeAttachments.length > 0 ? `WAJIB keluarkan \`[[OPINION_DOC]]\` lengkap berformat **${activeMethod}** (Judul + Metadata + ${methodBlueprint.chapterRange}).` : `Jika pertanyaan pengguna meminta pendalaman/revisi/penyusunan dokumen baru, WAJIB keluarkan \`[[OPINION_DOC]]\` versi lengkap berformat **${activeMethod}** yang diperbarui; jika hanya pertanyaan klarifikasi singkat, Anda boleh melewati \`[[OPINION_DOC]]\` agar draf di editor tetap utuh.`}
 - Selalu akhiri dengan \`[[CHAT_REPLY]]\` berisi ringkasan tajam untuk ruang chat kiri dan tawaran tindak lanjut / pertanyaan klarifikasi (bila ada fakta yang kurang).
 - Pastikan **${methodBlueprint.analysisHeading}** ditulis naratif-argumentatif **±800 kata (750–900 kata)** mencakup 5 sub-dimensi kajian lengkap (Kewenangan, Dasar Hukum & Harmonisasi, Prosedural, Substansi/Keuangan/Operasional, Mitigasi Risiko & Perbandingan Opsi A vs Opsi B).
+- **UJI AKHIR ANTI-KONTRADIKSI & DOKTRIN (WAJIB SEBELUM MENUTUP DOKUMEN):** (1) Pastikan kesimpulan/rekomendasi selaras 100% dengan temuan kelemahan (bila ada cacat formil serius, inkonsistensi tahun anggaran, atau risiko retroaktif, wajib rekomendasikan penundaan penetapan & penyesuaian prospektif); (2) Bedakan tegas uji materiil MA (*regeling*) vs PTUN (*beschikking*/KTUN) vs gugatan perdata; (3) Larang menyebut keterbatasan SDM/alat/manajerial internal sebagai *force majeure* (gunakan *Corrective Action Plan* & sanksi administratif kepegawaian); (4) Bila terkait layanan publik/BLUD, uji pemisahan SPM vs standar mutu internal, perintahkan *regulatory mapping* sebelum pencabutan regulasi lama, dan masukkan pencegahan *double funding* APBD murni vs RBA BLUD; (5) Periksa Ketentuan Peralihan, *lex imperfecta*, target berbasis *baseline*, validitas data & kerahasiaan data pribadi/rekam medis; (6) Pastikan simetri penuh regulasi antara isi naskah (Bagian I, IV, V) dengan Bagian III (Dasar Hukum) & Bagian VI (Daftar Sitasi), serta bahasa baku bebas typo.
 - Pastikan **setiap argumen** menyertakan sitasi \`[Sumber: ...]\` dan **tidak ada halusinasi pasal/putusan**.`;
 
     const contentsPayload: any =
@@ -2451,13 +2485,13 @@ INSTRUKSI PENYAJIAN:
           const responseStream = await ai.models.generateContentStream({
             model: modelCandidate,
             contents: contentsPayload,
-            config: {
+            config: buildGenerateConfigForModel(modelCandidate, {
               systemInstruction: SYSTEM_INSTRUCTION_LEGAL_OPINION,
               temperature: 0.2,
               maxOutputTokens: 8192,
               tools: [{ googleSearch: {} }],
               thinkingConfig: { thinkingBudget: 512 },
-            },
+            }),
           });
 
           let streamedChars = 0;
@@ -2516,14 +2550,14 @@ INSTRUKSI PENYAJIAN:
           const responseStream = await ai.models.generateContentStream({
             model: modelCandidate,
             contents: contentsPayload,
-            config: {
+            config: buildGenerateConfigForModel(modelCandidate, {
               systemInstruction: enableWebGrounding
                 ? SYSTEM_INSTRUCTION_LEGAL_OPINION
                 : `${SYSTEM_INSTRUCTION_LEGAL_OPINION}\n\n${modeInstructionBlock}`,
               temperature: 0.15,
               maxOutputTokens: 8192,
               thinkingConfig: { thinkingBudget: 512 },
-            },
+            }),
           });
 
           let streamedChars = 0;
@@ -2815,7 +2849,7 @@ app.post('/v1/telaahan-staf-stream', async (req: Request, res: Response) => {
       useWebGrounding,
     } = req.body || {};
 
-    const enableWebGrounding = useWebGrounding !== false;
+    const enableWebGrounding = Boolean(useWebGrounding);
     const safeQuery = typeof query === 'string' ? query.trim() : '';
     const safeAttachments: Array<{
       name: string;
@@ -3041,13 +3075,13 @@ INSTRUKSI PENYAJIAN:
           const responseStream = await ai.models.generateContentStream({
             model: modelCandidate,
             contents: contentsPayload,
-            config: {
+            config: buildGenerateConfigForModel(modelCandidate, {
               systemInstruction: SYSTEM_INSTRUCTION_TELAAHAN_STAF,
               temperature: 0.18,
               maxOutputTokens: 8192,
               tools: [{ googleSearch: {} }],
               thinkingConfig: { thinkingBudget: 512 },
-            },
+            }),
           });
 
           let streamedChars = 0;
@@ -3107,14 +3141,14 @@ INSTRUKSI PENYAJIAN:
           const responseStream = await ai.models.generateContentStream({
             model: modelCandidate,
             contents: contentsPayload,
-            config: {
+            config: buildGenerateConfigForModel(modelCandidate, {
               systemInstruction: enableWebGrounding
                 ? SYSTEM_INSTRUCTION_TELAAHAN_STAF
                 : `${SYSTEM_INSTRUCTION_TELAAHAN_STAF}\n\n${modeInstructionBlock}`,
               temperature: 0.15,
               maxOutputTokens: 8192,
               thinkingConfig: { thinkingBudget: 512 },
-            },
+            }),
           });
 
           let streamedChars = 0;
@@ -4086,7 +4120,7 @@ app.post('/v1/legal-consultation-stream', async (req: Request, res: Response) =>
     const ai = geminiClient.ai;
 
     const { query, messages, attachments, useWebGrounding } = req.body || {};
-    const enableWebGrounding = useWebGrounding !== false;
+    const enableWebGrounding = Boolean(useWebGrounding);
     const safeQuery = typeof query === 'string' ? query.trim() : '';
     const safeAttachments: Array<{
       name: string;
@@ -5173,7 +5207,9 @@ app.post('/v1/executive-brief/generate', async (req: Request, res: Response) => 
     }
 
     const safeModule =
-      moduleType === 'legal_opinion' || moduleType === 'telaahan_staf'
+      moduleType === 'legal_opinion' ||
+      moduleType === 'telaahan_staf' ||
+      moduleType === 'legal_drafting'
         ? moduleType
         : 'draft_analyzer';
     const moduleName =
@@ -5181,6 +5217,8 @@ app.post('/v1/executive-brief/generate', async (req: Request, res: Response) => 
         ? 'Pendapat Hukum (Legal Opinion)'
         : safeModule === 'telaahan_staf'
         ? 'Telaahan Staf'
+        : safeModule === 'legal_drafting'
+        ? 'Perancangan Regulasi (Naskah Akademik & Draf Hukum)'
         : 'Audit Legislative Draft Analyzer';
 
     const safeContext =
@@ -5457,11 +5495,15 @@ Keluarkan HANYA objek JSON valid sesuai skema.`;
  * Health check endpoint
  */
 app.get('/api/health', (req: Request, res: Response) => {
+  const rawServerKey = String(process.env.GEMINI_API_KEY || '').trim();
+  const hasServerApiKey =
+    rawServerKey.length >= 10 &&
+    !/^(your[_-]?|placeholder|changeme|example|none|null|undefined)/i.test(rawServerKey);
   res.json({
     status: 'ok',
     system: 'ADHI LEXIA',
     model: 'gemini-3.5-flash-lite',
-    hasServerApiKey: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
+    hasServerApiKey,
     uptime: process.uptime(),
   });
 });

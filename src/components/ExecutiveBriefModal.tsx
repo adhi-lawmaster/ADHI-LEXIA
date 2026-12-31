@@ -94,6 +94,7 @@ function getRiskBadgeStyle(level: ExecutiveBriefRiskLevel): string {
 function formatModuleName(mod: ExecutiveBriefModuleType): string {
   if (mod === 'legal_opinion') return 'Legal Opinion';
   if (mod === 'telaahan_staf') return 'Telaahan Staf';
+  if (mod === 'legal_drafting') return 'Perancangan Regulasi';
   return 'Legislative Draft Analyzer';
 }
 
@@ -146,8 +147,12 @@ export const ExecutiveBriefModal: React.FC<ExecutiveBriefModalProps> = ({
       setRecipientDraft(generated.tujuan);
     } catch (err: any) {
       if (err?.name === 'AbortError') return;
-      setErrorMsg(err?.message || 'Gagal menyusun Ringkasan Eksekutif satu halaman.');
-      setErrorTechDetail(extractTechnicalDetailFromError(err));
+      const errText = err?.message || 'Gagal menyusun Ringkasan Eksekutif satu halaman.';
+      setErrorMsg(errText);
+      setErrorTechDetail(
+        extractTechnicalDetailFromError(err) ||
+          `[Detail Teknis: ${err?.name || 'Error'} - ${errText}]`
+      );
     } finally {
       setIsLoading(false);
     }

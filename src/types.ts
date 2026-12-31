@@ -478,7 +478,8 @@ export interface LegalConsultationSession {
 export type ExecutiveBriefModuleType =
   | 'draft_analyzer'
   | 'legal_opinion'
-  | 'telaahan_staf';
+  | 'telaahan_staf'
+  | 'legal_drafting';
 
 export type ExecutiveBriefDecisionStatus =
   | 'DITUNDA UNTUK PENYEMPURNAAN'

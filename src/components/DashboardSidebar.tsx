@@ -9,12 +9,18 @@ import {
   Palette,
   Info,
   X,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { useAppTheme, AppTheme } from '../context/ThemeContext';
 import { AppNavSection } from '../types';
 import { NAVIGATION_MODULES, NavigationModuleItem } from '../data/navigationModules';
 import { AdhiLexiaLogo } from './AdhiLexiaLogo';
-import { API_KEY_CHANGED_EVENT, getApiKeyStatus } from '../services/apiKeyService';
+import {
+  API_KEY_CHANGED_EVENT,
+  ApiKeyStatus,
+  getApiKeyStatus,
+} from '../services/apiKeyService';
 
 interface DashboardSidebarProps {
   activeSection: AppNavSection;
@@ -40,16 +46,23 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
   onCloseMobile,
 }) => {
   const { theme, setTheme, presets, activePreset, isLight } = useAppTheme();
-  const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
+  const [apiKeyStatus, setApiKeyStatus] = useState<ApiKeyStatus | null>(null);
+  const [showAdvancedApi, setShowAdvancedApi] = useState<boolean>(false);
 
   useEffect(() => {
     const refreshKeyStatus = () => {
-      getApiKeyStatus().then((status) => setHasApiKey(status.hasKey));
+      getApiKeyStatus().then((status) => setApiKeyStatus(status));
     };
     refreshKeyStatus();
     window.addEventListener(API_KEY_CHANGED_EVENT, refreshKeyStatus);
     return () => window.removeEventListener(API_KEY_CHANGED_EVENT, refreshKeyStatus);
   }, []);
+
+  const hasApiKey = apiKeyStatus?.hasKey ?? null;
+  const hasServerOrViteKey = Boolean(
+    apiKeyStatus && (apiKeyStatus.hasServerEnvKey || apiKeyStatus.hasViteEnvKey)
+  );
+  const isManualOverrideActive = Boolean(apiKeyStatus?.hasManualKey && hasServerOrViteKey);
 
   const itemRefs = useRef<Partial<Record<AppNavSection, HTMLButtonElement | null>>>({});
   const tooltipPopoverRef = useRef<HTMLDivElement>(null);
@@ -543,48 +556,158 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
           {!collapsed && <span className="truncate">Panduan Penggunaan</span>}
         </button>
 
-        {/* Quick Action: Manual Integrasi API */}
-        <button
-          type="button"
-          onClick={() => {
-            onOpenCodeManual();
-            if (mobileMode) onCloseMobile();
-          }}
-          title="Manual Integrasi API & Pengaturan API Key Gemini"
-          className={`w-full flex items-center ${
-            collapsed ? 'justify-center px-2' : 'justify-between px-3'
-          } gap-2 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-            hasApiKey === false
-              ? isLight
-                ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300'
-                : 'bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 border-rose-500/50'
-              : isLight
-              ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
-              : theme === 'amber-crimson'
-              ? 'bg-rose-950/40 hover:bg-rose-900/60 text-rose-200 border-rose-700/40'
-              : 'bg-indigo-950/60 hover:bg-indigo-900/70 text-indigo-200 border-indigo-700/40'
-          }`}
-        >
-          <span className="flex items-center gap-2 min-w-0">
-            <Code2 className="w-3.5 h-3.5 shrink-0" />
-            {!collapsed && <span className="truncate">Manual Integrasi API</span>}
-          </span>
-          {!collapsed && hasApiKey !== null && (
-            <span
-              className={`text-[9px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${
-                hasApiKey
-                  ? isLight
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                    : 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40'
-                  : isLight
-                  ? 'bg-rose-100 text-rose-800 border-rose-300'
-                  : 'bg-rose-950 text-rose-300 border-rose-500/40'
+        {/* Quick Action: Status Koneksi API & Pengaturan Lanjutan Terlipat */}
+        {collapsed ? (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenCodeManual();
+              if (mobileMode) onCloseMobile();
+            }}
+            title={
+              hasApiKey
+                ? isManualOverrideActive
+                  ? 'API Terhubung (Override) — Klik untuk pengaturan lanjutan API Key'
+                  : hasServerOrViteKey
+                  ? 'API Terhubung (Server) — Pengaturan lanjutan opsional'
+                  : 'API Terhubung (Kustom) — Klik untuk pengaturan API Key'
+                : 'Pengaturan Lanjutan: Manual Integrasi API'
+            }
+            className={`w-full flex items-center justify-center p-2 rounded-lg border text-xs transition-colors cursor-pointer ${
+              isLight
+                ? 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
+                : theme === 'amber-crimson'
+                ? 'bg-[#151A27] hover:bg-[#1E2435] text-slate-400 border-[#2D2230]'
+                : 'bg-slate-900/60 hover:bg-slate-800/80 text-slate-400 border-slate-800'
+            }`}
+          >
+            <span className="relative inline-flex items-center justify-center">
+              <Code2 className="w-3.5 h-3.5 shrink-0" />
+              {hasApiKey && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-emerald-500"
+                />
+              )}
+            </span>
+          </button>
+        ) : hasApiKey ? (
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedApi((prev) => !prev)}
+              aria-expanded={showAdvancedApi}
+              title="Status koneksi API aktif. Klik untuk membuka pengaturan lanjutan (opsional)."
+              className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                isLight
+                  ? 'bg-slate-50/80 hover:bg-slate-100 text-slate-600 border-slate-200'
+                  : theme === 'amber-crimson'
+                  ? 'bg-[#141824]/70 hover:bg-[#1C2233] text-slate-400 border-[#2B2230]'
+                  : 'bg-slate-900/40 hover:bg-slate-900/80 text-slate-400 border-slate-800/80'
               }`}
             >
-              {hasApiKey ? 'Key OK' : 'Isi Key'}
+              <span className="flex items-center gap-2 min-w-0">
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-emerald-500/85 shrink-0"
+                />
+                <span className="truncate">
+                  {isManualOverrideActive
+                    ? 'API Terhubung (Override)'
+                    : hasServerOrViteKey
+                    ? 'API Terhubung (Server)'
+                    : 'API Terhubung (Kustom)'}
+                </span>
+              </span>
+              {showAdvancedApi ? (
+                <ChevronUp className="w-3.5 h-3.5 shrink-0 opacity-70" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" />
+              )}
+            </button>
+
+            {showAdvancedApi && (
+              <div
+                className={`p-2 rounded-lg border space-y-1.5 ${
+                  isLight
+                    ? 'bg-white border-slate-200'
+                    : theme === 'amber-crimson'
+                    ? 'bg-[#111520] border-[#2B2230]'
+                    : 'bg-slate-950/70 border-slate-800/80'
+                }`}
+              >
+                <div
+                  className={`text-[10px] leading-snug px-1 ${
+                    isLight ? 'text-slate-500' : 'text-slate-500'
+                  }`}
+                >
+                  Pengaturan lanjutan opsional. Perangkat ini otomatis memakai kunci server.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenCodeManual();
+                    if (mobileMode) onCloseMobile();
+                  }}
+                  title="Manual Integrasi API (Override Key opsional)"
+                  className={`w-full flex items-center justify-start gap-2 px-2.5 py-1.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer ${
+                    isLight
+                      ? 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                      : theme === 'amber-crimson'
+                      ? 'bg-[#171C2B] hover:bg-[#1F2538] text-slate-300 border-[#34283B]'
+                      : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700/80'
+                  }`}
+                >
+                  <Code2 className="w-3 h-3 shrink-0 opacity-80" />
+                  <span className="truncate">Manual Integrasi API (Override Key)</span>
+                </button>
+              </div>
+            )}
+          </div>
+        ) : apiKeyStatus === null ? (
+          <div
+            className={`w-full flex items-center gap-2 px-3 py-1.5 rounded-lg border text-[11px] ${
+              isLight
+                ? 'bg-slate-50 text-slate-400 border-slate-200'
+                : theme === 'amber-crimson'
+                ? 'bg-[#141824]/50 text-slate-500 border-[#2B2230]'
+                : 'bg-slate-900/30 text-slate-500 border-slate-800/60'
+            }`}
+          >
+            <Code2 className="w-3.5 h-3.5 shrink-0 opacity-60" />
+            <span className="truncate">Memeriksa koneksi API…</span>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenCodeManual();
+              if (mobileMode) onCloseMobile();
+            }}
+            title="Manual Integrasi API & Pengaturan API Key Gemini (Opsional Override)"
+            className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+              isLight
+                ? 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-300'
+                : theme === 'amber-crimson'
+                ? 'bg-[#151A27] hover:bg-[#1E2435] text-slate-300 border-[#3B2836]'
+                : 'bg-slate-900/70 hover:bg-slate-800 text-slate-300 border-slate-700'
+            }`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Code2 className="w-3.5 h-3.5 shrink-0 opacity-80" />
+              <span className="truncate">Manual Integrasi API</span>
             </span>
-          )}
-        </button>
+            <span
+              className={`text-[9px] font-semibold px-1.5 py-0.5 rounded border shrink-0 ${
+                isLight
+                  ? 'bg-amber-50 text-amber-800 border-amber-300'
+                  : 'bg-amber-950/60 text-amber-300 border-amber-500/40'
+              }`}
+            >
+              Belum Diatur
+            </span>
+          </button>
+        )}
       </div>
     </div>
   );

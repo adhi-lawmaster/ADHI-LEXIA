@@ -28,10 +28,22 @@ export const TechnicalErrorBox: React.FC<TechnicalErrorBoxProps> = ({
 }) => {
   const { isLight } = useAppTheme();
 
+  const rawErrorFallback =
+    error instanceof Error && error.message.trim()
+      ? `[Detail Teknis: ${error.name || 'Error'} - ${error.message
+          .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_API_KEY]')
+          .trim()}]`
+      : typeof error === 'string' && error.trim()
+      ? `[Detail Teknis: ${error
+          .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_API_KEY]')
+          .trim()}]`
+      : null;
+
   const resolvedTechnical =
     (technicalError && technicalError.trim()) ||
     extractTechnicalDetailFromError(error) ||
     extractTechnicalDetailFromError(message) ||
+    rawErrorFallback ||
     null;
 
   const combinedText = `${resolvedTechnical || ''} ${message || ''} ${

@@ -20,8 +20,10 @@ import {
   Braces,
   FileType,
   AlertTriangle,
+  Sparkles,
 } from 'lucide-react';
 import { TechnicalErrorBox } from './TechnicalErrorBox';
+import { ExecutiveBriefModal } from './ExecutiveBriefModal';
 import { DocumentTab, ParsedLegalBundle, ReferenceFileInfo, VisualTheme } from '../types';
 import {
   exportToPdf,
@@ -62,6 +64,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
   const [isExportingJson, setIsExportingJson] = useState(false);
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
   const [exportSuccessMsg, setExportSuccessMsg] = useState<string | null>(null);
+  const [isExecutiveBriefOpen, setIsExecutiveBriefOpen] = useState(false);
 
   // Global Theme Integration
   const { theme: activeTheme, setTheme: setActiveTheme, isLight } = useAppTheme();
@@ -762,6 +765,26 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
               </button>
             </div>
 
+            {/* Executive Brief 1-Page Export Button (Pimpinan & Kepala Daerah) */}
+            <button
+              id="btn-executive-brief-drafting"
+              type="button"
+              onClick={() => setIsExecutiveBriefOpen(true)}
+              disabled={isLoading || !(bundle.raw?.trim() || currentContent?.trim())}
+              className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                isLight
+                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 shadow-xs'
+                  : activeTheme === 'amber-crimson'
+                  ? 'bg-amber-950/70 hover:bg-amber-900/80 text-amber-200 border-amber-500/50'
+                  : 'bg-amber-950/60 hover:bg-amber-900/70 text-amber-200 border-amber-500/40'
+              }`}
+              title="Ekspor Ringkasan Eksekutif 1 Halaman khusus Pimpinan Instansi & Kepala Daerah"
+            >
+              <Sparkles className={`w-3.5 h-3.5 ${isLight ? 'text-amber-700' : 'text-amber-400'}`} />
+              <span className="text-[11px] hidden md:inline">Ringkasan Eksekutif (1 Hal.)</span>
+              <span className="text-[11px] md:hidden">1 Hal.</span>
+            </button>
+
             {/* Print Button */}
             <button
               onClick={handlePrint}
@@ -1081,6 +1104,15 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
           </div>
         </div>
       )}
+
+      <ExecutiveBriefModal
+        isOpen={isExecutiveBriefOpen}
+        onClose={() => setIsExecutiveBriefOpen(false)}
+        moduleType="legal_drafting"
+        documentMarkdown={bundle.raw || currentContent || ''}
+        contextLabel={bundle.title || 'Perancangan Regulasi'}
+        defaultFilenameBase={bundle.title || 'Perancangan_Regulasi'}
+      />
     </div>
   );
 };

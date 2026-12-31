@@ -232,6 +232,72 @@ export async function streamLegalConsultation(
   let groundingNotice: string | undefined;
   let technicalError: string | undefined;
 
+  let receivedDone = false;
+  let receivedError = false;
+
+  const handleSseLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) return;
+    const jsonStr = trimmed.slice(5).trim();
+    if (!jsonStr) return;
+
+    try {
+      const evt = JSON.parse(jsonStr);
+      if (evt.type === 'start') {
+        if (evt.model) usedModel = evt.model;
+        callbacks.onStart?.(usedModel);
+      } else if (evt.type === 'grounding') {
+        if (
+          evt.mode === 'quota-fallback' ||
+          evt.mode === 'google-search' ||
+          evt.mode === 'closed-mode'
+        ) {
+          groundingMode = evt.mode;
+        }
+        if (typeof evt.notice === 'string') {
+          groundingNotice = evt.notice;
+        }
+        if (Array.isArray(evt.sources)) {
+          for (const src of evt.sources) {
+            if (src && typeof src.uri === 'string' && src.uri.trim()) {
+              groundedSourcesMap.set(src.uri, {
+                title: String(src.title || src.domain || src.uri),
+                uri: src.uri,
+                domain: src.domain,
+              });
+            }
+          }
+        }
+        callbacks.onGrounding?.({
+          sources: Array.from(groundedSourcesMap.values()),
+          mode: groundingMode,
+          notice: groundingNotice,
+        });
+      } else if (evt.type === 'chunk' && typeof evt.text === 'string') {
+        rawStream += evt.text;
+        callbacks.onChunk?.(parseConsultationReplyAndFollowUps(rawStream, false));
+      } else if (evt.type === 'error') {
+        receivedError = true;
+        if (typeof evt.technicalError === 'string') {
+          technicalError = evt.technicalError;
+        }
+        callbacks.onError?.(
+          evt.message || 'Terjadi kesalahan saat memproses konsultasi.',
+          {
+            code: evt.code,
+            technicalError: evt.technicalError,
+          }
+        );
+      } else if (evt.type === 'done') {
+        receivedDone = true;
+        if (evt.model) usedModel = evt.model;
+        if (typeof evt.technicalError === 'string') technicalError = evt.technicalError;
+      }
+    } catch {
+      // Abaikan fragment JSON parsial
+    }
+  };
+
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -241,65 +307,21 @@ export async function streamLegalConsultation(
     sseBuffer = lines.pop() || '';
 
     for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith('data:')) continue;
-      const jsonStr = trimmed.slice(5).trim();
-      if (!jsonStr) continue;
-
-      try {
-        const evt = JSON.parse(jsonStr);
-        if (evt.type === 'start') {
-          if (evt.model) usedModel = evt.model;
-          callbacks.onStart?.(usedModel);
-        } else if (evt.type === 'grounding') {
-          if (
-            evt.mode === 'quota-fallback' ||
-            evt.mode === 'google-search' ||
-            evt.mode === 'closed-mode'
-          ) {
-            groundingMode = evt.mode;
-          }
-          if (typeof evt.notice === 'string') {
-            groundingNotice = evt.notice;
-          }
-          if (Array.isArray(evt.sources)) {
-            for (const src of evt.sources) {
-              if (src && typeof src.uri === 'string' && src.uri.trim()) {
-                groundedSourcesMap.set(src.uri, {
-                  title: String(src.title || src.domain || src.uri),
-                  uri: src.uri,
-                  domain: src.domain,
-                });
-              }
-            }
-          }
-          callbacks.onGrounding?.({
-            sources: Array.from(groundedSourcesMap.values()),
-            mode: groundingMode,
-            notice: groundingNotice,
-          });
-        } else if (evt.type === 'chunk' && typeof evt.text === 'string') {
-          rawStream += evt.text;
-          callbacks.onChunk?.(parseConsultationReplyAndFollowUps(rawStream, false));
-        } else if (evt.type === 'error') {
-          if (typeof evt.technicalError === 'string') {
-            technicalError = evt.technicalError;
-          }
-          callbacks.onError?.(
-            evt.message || 'Terjadi kesalahan saat memproses konsultasi.',
-            {
-              code: evt.code,
-              technicalError: evt.technicalError,
-            }
-          );
-        } else if (evt.type === 'done') {
-          if (evt.model) usedModel = evt.model;
-          if (typeof evt.technicalError === 'string') technicalError = evt.technicalError;
-        }
-      } catch {
-        // Abaikan fragment JSON parsial
-      }
+      handleSseLine(line);
     }
+  }
+
+  if (sseBuffer.trim()) {
+    handleSseLine(sseBuffer);
+  }
+
+  if (!receivedDone && !receivedError && !rawStream.trim() && !signal?.aborted) {
+    const fallbackErr = '[Detail Teknis: Error - Koneksi streaming Legal Consultation Room terputus sebelum menerima respons dari server]';
+    technicalError = technicalError || fallbackErr;
+    callbacks.onError?.(
+      'Koneksi streaming ke Legal Consultation Room terputus sebelum respons diterima. Silakan coba kirim ulang.',
+      { technicalError }
+    );
   }
 
   const finalParsed = parseConsultationReplyAndFollowUps(rawStream, true);

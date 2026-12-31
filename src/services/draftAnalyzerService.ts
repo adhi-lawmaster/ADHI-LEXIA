@@ -216,6 +216,7 @@ export async function analyzeDraftStream(
   const decoder = new TextDecoder('utf-8');
   let lineBuffer = '';
   let receivedDone = false;
+  let receivedError = false;
 
   const handleEventLine = (rawLine: string) => {
     const trimmed = rawLine.trim();
@@ -250,6 +251,7 @@ export async function analyzeDraftStream(
           }
         );
       } else if (evt.type === 'error') {
+        receivedError = true;
         handlers.onError?.(
           evt.message || 'Terjadi kesalahan saat streaming analisis.',
           {
@@ -279,8 +281,14 @@ export async function analyzeDraftStream(
     handleEventLine(lineBuffer);
   }
 
-  if (!receivedDone && !handlers.signal?.aborted) {
-    handlers.onDone?.('gemini-3.5-flash-lite', new Date().toISOString());
+  if (!receivedDone && !receivedError && !handlers.signal?.aborted) {
+    handlers.onError?.(
+      'Koneksi streaming analisis terputus sebelum seluruh tahap selesai. Silakan coba jalankan ulang analisis.',
+      {
+        technicalError:
+          '[Detail Teknis: Error - Stream analisis berhenti sebelum menerima event selesai dari server]',
+      }
+    );
   }
 }
 

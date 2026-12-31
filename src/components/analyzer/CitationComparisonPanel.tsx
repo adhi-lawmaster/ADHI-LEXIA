@@ -186,6 +186,7 @@ export const CitationComparisonPanel: React.FC<CitationComparisonPanelProps> = (
       abortRef.current?.abort();
       setResult(null);
       setErrorMsg(null);
+      setErrorTechDetail(null);
       setStatusFilter('Semua');
       setTierFilter('Semua');
       setSearchQuery('');
@@ -246,10 +247,13 @@ export const CitationComparisonPanel: React.FC<CitationComparisonPanelProps> = (
       });
     } catch (err: any) {
       if (err?.name === 'AbortError') return;
-      setErrorMsg(
-        err?.message || 'Gagal menjalankan perbandingan sitasi regulasi sektoral pusat.'
+      const errText =
+        err?.message || 'Gagal menjalankan perbandingan sitasi regulasi sektoral pusat.';
+      setErrorMsg(errText);
+      setErrorTechDetail(
+        extractTechnicalDetailFromError(err) ||
+          `[Detail Teknis: ${err?.name || 'Error'} - ${errText}]`
       );
-      setErrorTechDetail(extractTechnicalDetailFromError(err));
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
